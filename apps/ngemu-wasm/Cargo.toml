@@ -1,0 +1,21 @@
+[package]
+name = "ngemu-wasm"
+description = "ngemu as a WebAssembly core: forge's Wasm adapter over ngemu's core."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "ngemu_wasm"
+crate-type = ["cdylib"]
+
+[dependencies]
+ngemu = { path = "../ngemu", default-features = false }
+forge-wasm.workspace = true

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=ngemu
+Comment=SNK Neo Geo (MVS, AES, and Neo Geo CD / CDZ) emulator
+Exec=ngemu %f
+Icon=ngemu
+Terminal=false
+Categories=Game;Emulator;

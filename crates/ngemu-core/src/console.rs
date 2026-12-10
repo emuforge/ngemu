@@ -372,10 +372,87 @@ impl Console {
         self.lspc.framebuffer()
     }
 
+    /// Copy the rendered framebuffer as `320 × 224 × 3` RGB888 bytes (for `forge-sweep`).
+    #[must_use]
+    pub fn picture_rgb(&self) -> Vec<u8> {
+        let rgba = self.lspc.framebuffer();
+        let mut rgb = Vec::with_capacity((rgba.len() / 4) * 3);
+        for px in rgba.as_chunks::<4>().0 {
+            rgb.extend_from_slice(&px[0..3]);
+        }
+        rgb
+    }
+
     /// Access stereo interleaved `i16` audio samples produced during the last frame.
     #[inline(always)]
     pub fn audio_samples(&self) -> &[i16] {
         &self.audio_out
+    }
+
+    /// Borrow the active battery-backed save RAM slice for front-end persistence.
+    #[must_use]
+    pub fn battery(&self) -> Option<&[u8]> {
+        match &self.media {
+            Media::Cd(cd) => Some(&cd.backup_ram),
+            Media::Cart(_) if self.is_mvs() => Some(&*self.mvs_sram),
+            Media::Cart(_) => Some(&*self.memcard),
+            Media::None => None,
+        }
+    }
+
+    /// Serialize the full machine state into a deterministic savestate blob.
+    pub fn save_state(&mut self) -> Vec<u8> {
+        let mut io = StateIo::save();
+        self.state(&mut io);
+        io.into_bytes()
+    }
+
+    /// Restore the full machine state from a previously saved blob.
+    pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let mut io = StateIo::load(bytes.to_vec());
+        self.state(&mut io);
+        if let Some(err) = io.failed() {
+            return Err(format!("invalid savestate: {err:?}"));
+        }
+        Ok(())
+    }
+
+    /// Short human-readable summary of the active system mode, region, and media.
+    #[must_use]
+    pub fn system_summary(&self) -> String {
+        let region = match self.settings.region {
+            Region::Japan => "Japan",
+            Region::Usa => "USA",
+            Region::Europe => "Europe",
+        };
+        match &self.media {
+            Media::Cd(_) => format!("Neo Geo CD ({region})"),
+            Media::Cart(cart) => {
+                let mode = match self.settings.system {
+                    SystemMode::Mvs => "MVS",
+                    SystemMode::Aes => "AES",
+                };
+                let board = match cart.board {
+                    Board::Standard => "Standard",
+                    Board::Pvc => "NEO-PVC",
+                };
+                format!("{mode} ({region}, {board})")
+            }
+            Media::None => format!("No media ({region})"),
+        }
+    }
+
+    /// Short media/board label for lab notes (`"cart-standard"`, `"cart-pvc"`, `"cd"`).
+    #[must_use]
+    pub fn media_kind(&self) -> &'static str {
+        match &self.media {
+            Media::Cd(_) => "cd",
+            Media::Cart(c) => match c.board {
+                Board::Standard => "cart-standard",
+                Board::Pvc => "cart-pvc",
+            },
+            Media::None => "none",
+        }
     }
 
     /// Export persistent save data (MVS 64 KiB SRAM + 2 KiB card, AES 2 KiB card, or CD 8 KiB backup RAM).

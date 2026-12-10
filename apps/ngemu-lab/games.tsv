@@ -1,0 +1,260 @@
+# The releases that the lab runs (forge-sweep's games.rs has the format).
+# Cartridge IDs are the lowercase SHA-1 of canonical P, S, M, V, and C ROM buffers.
+# Neo Geo CD IDs are the lowercase SHA-1 of the disc TOC + ISO-9660 primary volume descriptor and IPL.TXT.
+# Retail licensed SNK Neo Geo MVS, AES, and Neo Geo CD releases only (guides/rules.md):
+# prototypes, betas, demos, unlicensed/aftermarket, adult titles, and BIOS dumps are excluded.
+# --- MVS / AES Cartridges (148 retail releases) ---
+55fca10510fc98f85efe63a3833cb3b0361d68a9	2020-super-baseball	mvs-55fca105	2020 Super Baseball	SNK		
+c9ef2cd512f96e262ee3e565d00c6b9fcf95fb1d	3-count-bout	mvs-c9ef2cd5	3 Count Bout	SNK		
+e045f3b5737e84da4579571feb1debfe934ebdee	aero-fighters-2	mvs-e045f3b5	Aero Fighters 2	Video System		
+ac801e21715df1fe54299c20fd7fa4e654c2077a	aero-fighters-3	mvs-ac801e21	Aero Fighters 3	Video System		
+90fb637df44b3bff8bd696698cd0e67ab8f451b2	aggressors-of-dark-kombat	mvs-90fb637d	Aggressors of Dark Kombat	ADK		
+f72f44ad0c61403489f7fa05908a6ab1ce06fae5	alpha-mission-ii	mvs-f72f44ad	Alpha Mission II	SNK		
+b9743cede7d40f00ffc1b2428ffaf2cbd44ca21b	andro-dunos	mvs-b9743ced	Andro Dunos	Visco		
+9627988151e77baca632efb2c804023384e57d73	art-of-fighting	mvs-96279881	Art of Fighting	SNK		
+80e7bde750ce6fedc446ad55555b5c0f03959d45	art-of-fighting-2	mvs-80e7bde7	Art of Fighting 2	SNK		
+d908304f5dff02fc50c5af97f39e7cac5b436280	art-of-fighting-3	mvs-d908304f	Art of Fighting 3: The Path of the Warrior	SNK		
+b1b399150b2b221d28fae4270b30dbb3c2970911	bakatonosama-mahjong-manyuuki	mvs-b1b39915	Bakatonosama Mahjong Manyuuki	Monolith		
+953985a296c012ed908fd571ec2e694da794dbdd	bang-bead	mvs-953985a2	Bang Bead	Visco		
+e06c1d4aad431d4b6a2df71c82fde0c6d854b4fa	baseball-stars-2	mvs-e06c1d4a	Baseball Stars 2	SNK		
+202cd34aa5b8d2fc57a158094b4dd6f77d01a257	baseball-stars-professional	mvs-202cd34a	Baseball Stars Professional	SNK		
+f4e5c0a95876ec927ad93312192439524debb4bb	battle-flip-shot	mvs-f4e5c0a9	Battle Flip Shot	Visco		
+d93bc4a614994fc8dd57b0286eb3d4a7a9b0d237	blazing-star	mvs-d93bc4a6	Blazing Star	Yumekobo		
+cd3b2865e5cd5e40f5c3a4d82510db31b89d12d2	blues-journey	mvs-cd3b2865	Blue's Journey	Alpha Denshi		
+b2c6560d7027f95795f2a97e918f3f7d519e1d0e	breakers	mvs-b2c6560d	Breakers	Visco		
+c33b9d80897c2c9fbdf41b4f5d155365ff1e8797	breakers-revenge	mvs-c33b9d80	Breakers Revenge	Visco		
+2946d57765d73c81604108ef307b242f083f60ca	burning-fight	mvs-2946d577	Burning Fight	SNK		
+904054c41c9aef12bba91bc65d2f900e877d52a1	captain-tomaday	mvs-904054c4	Captain Tomaday	Visco		
+25ec9436d19a5b5202916a01019a7964baadec8e	chibi-maruko-chan-maruko-deluxe-quiz	mvs-25ec9436	Chibi Maruko-chan: Maruko Deluxe Quiz	Takara		
+7cb499c281042510933fa05bf8fbd60fc19921e5	crossed-swords	mvs-7cb499c2	Crossed Swords	Alpha Denshi		
+84e7d33c3aecbc933618bf05cab18288147c857a	cyber-lip	mvs-84e7d33c	Cyber-Lip	SNK		
+00b2a27d3000cde390c5cb3aad68ba6b4c1ccc33	double-dragon	mvs-00b2a27d	Double Dragon	Technos Japan		
+c0b1be9474b4a9ccf10cdcb4925d98de1e1a2d19	eight-man	mvs-c0b1be94	Eight Man	SNK		
+cadda3d08a7fc5cc7640e48828091e308155731f	fatal-fury	mvs-cadda3d0	Fatal Fury: King of Fighters	SNK		
+c281ad790df4a3deffd8baab8fe038338317d3e5	fatal-fury-2	mvs-c281ad79	Fatal Fury 2	SNK		
+399e40783fc8ac7995102e108155d4f477a33607	fatal-fury-3	mvs-399e4078	Fatal Fury 3: Road to the Final Victory	SNK		
+9d34d8c1a16fa1af8c95d4161b866523ad26216a	fatal-fury-special	mvs-9d34d8c1	Fatal Fury Special	SNK		
+164641c3aa03d05236202b86a194fef24cb034a4	fight-fever	mvs-164641c3	Fight Fever	Viccom		
+c7772598a1de4afbbf46a34beb33ade3e48212e3	football-frenzy	mvs-c7772598	Football Frenzy	SNK		
+e7ea3b254d791ce06bd0ef9fecc26d4013bfd305	galaxy-fight	mvs-e7ea3b25	Galaxy Fight: Universal Warriors	Sunsoft		
+55c96052ab50cc028a711c0f5b518e3dfd107a88	ganryu	mvs-55c96052	Ganryu	Visco		
+b689c4e2c101c3c148ad11629bfea4bb9e75297b	garou-mark-of-the-wolves	mvs-b689c4e2	Garou: Mark of the Wolves	SNK		
+3121a919b92c784e22c137fe049a1d7e41ff58e7	ghost-pilots	mvs-3121a919	Ghost Pilots	SNK		
+c03b52f746928c290294ffc832c580c832b9564a	goal-goal-goal	mvs-c03b52f7	Goal! Goal! Goal!	Visco		
+c4c35593e356ddc7b1a766a916e0576e9c206a8f	gururin	mvs-c4c35593	Gururin	Face		
+71f9f554bee2e386f6abc6c8380603255e8090cc	janshin-densetsu	mvs-71f9f554	Janshin Densetsu: Quest of Jongmaster	Aicom		
+bd4e2442eb0b227e436993a81a860a494b923d93	jockey-grand-prix	mvs-bd4e2442	Jockey Grand Prix	Sun Amusement		
+9336e83cebe4ce73ad7399337b81dcc16975839c	kabuki-klash	mvs-9336e83c	Far East of Eden: Kabuki Klash	Hudson Soft		
+e7626db6608480490a2d6d3d0487e4f0e1d5a98a	karnovs-revenge	mvs-e7626db6	Karnov's Revenge	Data East		
+408fd0d4ee22f8a1b0e25a368d3cfe2bdd6fb369	king-of-the-monsters	mvs-408fd0d4	King of the Monsters	SNK		
+f3e189d075a7ed480f62f3a90887b29165b612d5	king-of-the-monsters-2	mvs-f3e189d0	King of the Monsters 2	SNK		
+8bc38525ae23a17cec0c88cdf0fa60f874138937	kizuna-encounter	mvs-8bc38525	Kizuna Encounter: Super Tag Battle	SNK		
+f76b0f74fb6603565aa5e31a7c6e53c37beaf096	last-resort	mvs-f76b0f74	Last Resort	SNK		
+f188ac24f2b9cb3234396ccbce99b8f12dee1cff	league-bowling	mvs-f188ac24	League Bowling	SNK		
+7f35da5027fc21aeafa50b1f4f0aecbfa035f5b4	legend-of-success-joe	mvs-7f35da50	Legend of Success Joe	Wave		
+eafd314db65617c8a0a588910a87c7510356beda	magical-drop-ii	mvs-eafd314d	Magical Drop II	Data East		
+2300c57cf591c5f449dd037569ced0c1f3d07f54	magical-drop-iii	mvs-2300c57c	Magical Drop III	Data East		
+2c8ef3fe834cb5b7c9c37e611f8c91b23eda2f3f	magician-lord	mvs-2c8ef3fe	Magician Lord	Alpha Denshi		
+25f2b637615e32909fa32f5b0fbcb6cc0d381fd8	mahjong-kyoretsuden	mvs-25f2b637	Mahjong Kyoretsuden	SNK		
+09beae01019f55ee66cbaf432874797353a53bb8	master-of-syougi	mvs-09beae01	Master of Syougi	ADK		
+6e8b2edaa9361509e37a9fa0e64a9d93db87b7fb	matrimelee	mvs-6e8b2eda	Power Instinct Matrimelee	Noise Factory		
+121e89e15c6236a4d5ac9b21fc4cc510c9a85627	metal-slug	mvs-121e89e1	Metal Slug	Nazca		
+7b3e8e1db5bf2ee990102a665730ae279622d46d	metal-slug-2	mvs-7b3e8e1d	Metal Slug 2	SNK		
+4d7352ca60468979853ed9d8b1ce52e491765e7a	metal-slug-3	mvs-4d7352ca	Metal Slug 3	SNK		
+c17712ac8e7e66370aef920ab6e8463f0da36975	metal-slug-4	mvs-c17712ac	Metal Slug 4	Mega Enterprise		
+3f94b5eb2a34a4913a269899e87f7f7c05ccf72f	metal-slug-5	mvs-3f94b5eb	Metal Slug 5	SNK Playmore		
+c51e403c6da837af8aace10d16d484e0b407c8f2	metal-slug-x	mvs-c51e403c	Metal Slug X	SNK		
+70e099e62184192437c5843f67b4688eda4d86f5	minnasanno-okagesamadesu	mvs-70e099e6	Minnasanno Okagesamadesu!	Monolith		
+cc488bf953ec5a90c443c86ac21041c6f74141a1	money-puzzle-exchanger	mvs-cc488bf9	Money Puzzle Exchanger	Face		
+ef8fffa0093dd06daea0fc2a84f04b1843b0a865	mutation-nation	mvs-ef8fffa0	Mutation Nation	SNK		
+18967117215964e9683eb2d3d7027b86c3e23a94	nam-1975	mvs-18967117	NAM-1975	SNK		
+1135879890b633f3b5f47f003033299c7b17d4a9	neo-bomberman	mvs-11358798	Neo Bomberman	Hudson Soft		
+9755b6802df9bab65ba4977b262d3ff41b8cbfcf	neo-drift-out	mvs-9755b680	Neo Drift Out: New Technology	Visco		
+7090814bda45a9ef6d184bf736b9f88c577b88cc	neo-geo-cup-98-the-road-to-the-victory	mvs-7090814b	Neo-Geo Cup '98: The Road to the Victory	SNK		
+94d314e9468d6c380d3f5834256853cf3e928486	neo-mr-do	mvs-94d314e9	Neo Mr. Do!	Visco		
+54cbad745857d8f8e4ea47c61e592b01e51956d1	neo-turf-masters	mvs-54cbad74	Neo Turf Masters	Nazca		
+78e55b2f835667e45a6394ce25ed6fc333fc7206	nightmare-in-the-dark	mvs-78e55b2f	Nightmare in the Dark	Eleven		
+868e779ac1b7fa36369eb7925cacf14884a00465	ninja-combat	mvs-868e779a	Ninja Combat	Alpha Denshi		
+3c3ce511fb01cc5203ef23e3752bf364f87650ac	ninja-commando	mvs-3c3ce511	Ninja Commando	Alpha Denshi		
+958dd068fe1f3ff98c218082daa81ab418ea9769	ninja-masters	mvs-958dd068	Ninja Master's	ADK		
+1c3f66c858052c55458d5143b7acaeb2903c10e5	over-top	mvs-1c3f66c8	Over Top	ADK		
+80ada435d10e260633b9aa66d36030a2146bf1a1	panic-bomber	mvs-80ada435	Panic Bomber	Eighting		
+dcafed69a85819ab7e12c90ee2077bc85745f7e8	pleasure-goal	mvs-dcafed69	Pleasure Goal: 5 on 5 Mini Soccer	Saurus		
+c9102402178f011e738ac3915b6348b44cf96c27	pochi-and-nyaa	mvs-c9102402	Pochi and Nyaa	Aiky		
+e26b3894ae1e2feb69775d9a61337b6523f6c91b	pop-n-bounce	mvs-e26b3894	Pop 'n Bounce	Video System		
+ba87bfc8960da970d0812c90d3313e6855261c32	power-spikes-ii	mvs-ba87bfc8	Power Spikes II	Video System		
+ff36df50f7da76fa51bec17026ae9ed82ef8a758	prehistoric-isle-2	mvs-ff36df50	Prehistoric Isle 2	Yumekobo		
+7c743ec76d5d3e522edb316631f9cfc5a94cf71b	pulstar	mvs-7c743ec7	Pulstar	Aicom		
+9467fc04463bc20c372b9ff72730e50e03f48017	puzzle-bobble	mvs-9467fc04	Puzzle Bobble	Taito		
+bdb2ecdea256f05d4a0bc090a1d454f52e84ddbb	puzzle-bobble-2	mvs-bdb2ecde	Puzzle Bobble 2	Taito		
+c28f4c0aaefe4a5e8189690f2ab1c49e6ea60e3a	puzzle-de-pon	mvs-c28f4c0a	Puzzle De Pon!	Visco		
+7f3d36c6b0e448aa908061a2d23500b2f0461d83	puzzle-de-pon-r	mvs-7f3d36c6	Puzzle De Pon! R	Visco		
+3ac08621bbb83ec8f28edb5a2ffa3915230a9e97	puzzled	mvs-3ac08621	Puzzled	SNK		
+4b77fcdb7456163e3009530cdd746d4cdd034da6	quiz-daisousa-sen	mvs-4b77fcdb	Quiz Daisousa Sen	SNK		
+77800dd1867db27045c3bc134a4b40ce59836217	quiz-king-of-fighters	mvs-77800dd1	Quiz King of Fighters	Saurus		
+b0f6ca9f481fe31c3ab3c5fefda0d0acad2888e2	quiz-meitantei-neo-and-geo	mvs-b0f6ca9f	Quiz Meitantei Neo & Geo	SNK		
+7c670669d2b96fc30f50badaa7cf0183dadde6c2	rage-of-the-dragons	mvs-7c670669	Rage of the Dragons	Evoga		
+7be6f17b6769245b4c6788fc5b79fbd129a8d1a6	ragnagard	mvs-7be6f17b	Ragnagard	Saurus		
+215960debaf996514c15de1f5c65d18c9e4c7425	real-bout-fatal-fury	mvs-215960de	Real Bout Fatal Fury	SNK		
+7afc817d5b07c918519b5c9c47aac3ee1460fbb9	real-bout-fatal-fury-2	mvs-7afc817d	Real Bout Fatal Fury 2: The Newcomers	SNK		
+95fb5dfc1c3069797993538eb9a6d37898a8d9de	real-bout-fatal-fury-special	mvs-95fb5dfc	Real Bout Fatal Fury Special	SNK		
+54762a9f9547b1c6788c71b815331c7235aaf0d2	riding-hero	mvs-54762a9f	Riding Hero	SNK		
+174f790ec3758427ae4ab2517a05e2effe828771	robo-army	mvs-174f790e	Robo Army	SNK		
+e6c0e7532f76ce7211427c6f9015b9e31eeee001	samurai-shodown	mvs-e6c0e753	Samurai Shodown	SNK		
+2e4231205ec1207b410b99e15dfa30bcf4d91d81	samurai-shodown-ii	mvs-2e423120	Samurai Shodown II	SNK		
+e2509109b8f8379a2b478d731d296cfdeb935799	samurai-shodown-iii	mvs-e2509109	Samurai Shodown III	SNK		
+b5cd5cf2548783a4e88b9b049180a15f94d5c059	samurai-shodown-iv	mvs-b5cd5cf2	Samurai Shodown IV: Amakusa's Revenge	SNK		
+ee24fc9b83adf985ca9bfbbb2af093bc85d77188	samurai-shodown-v	mvs-ee24fc9b	Samurai Shodown V	Yuki Enterprise		
+fa459e39909234e162692b6ea17c358fc7dc0180	samurai-shodown-v-special	mvs-fa459e39	Samurai Shodown V Special	Yuki Enterprise		
+d0d5c7f491f56c8a808dc7c48c2ebbd9d76d1052	savage-reign	mvs-d0d5c7f4	Savage Reign	SNK		
+e332eddaddf6f90aa99c0a650f4c8fffb068cd5d	sengoku	mvs-e332edda	Sengoku	SNK		
+892de115eefa19e91741b08963f0f42286df66a6	sengoku-2	mvs-892de115	Sengoku 2	SNK		
+91041d35236dea87841216a8714c3824cba8ea0c	sengoku-3	mvs-91041d35	Sengoku 3	Noise Factory		
+19da6b0a54b9aa21cd53ee60c4e8f67346115e06	shock-troopers	mvs-19da6b0a	Shock Troopers	Saurus		
+87d65ace14d6a6a3af784f929bbd36e813c96439	shock-troopers-2nd-squad	mvs-87d65ace	Shock Troopers: 2nd Squad	Saurus		
+9d89bb3b279e0f8a0143b723a5297c0b4367e7fa	snk-vs-capcom-svc-chaos	mvs-9d89bb3b	SNK vs. Capcom: SVC Chaos	SNK Playmore		
+4d0bc3d483d47d1d4309ee1119ad72b1c19b173b	soccer-brawl	mvs-4d0bc3d4	Soccer Brawl	SNK		
+99fb949dad3815130f9312be58c847feabe91cd2	spinmaster	mvs-99fb949d	Spinmaster	Data East		
+148a2cff220be49407e6e1e8f33a707621922c51	stakes-winner	mvs-148a2cff	Stakes Winner	Saurus		
+0b5dc7f872b5918a7a487328da62bcfdea3caf09	stakes-winner-2	mvs-0b5dc7f8	Stakes Winner 2	Saurus		
+c6f0c7f2284f1bad56065f2ce71dbac4b56647e8	street-hoop	mvs-c6f0c7f2	Street Hoop	Data East		
+1106674f8c2449c9770a35fc449f6b2c0d6fa340	strikers-1945-plus	mvs-1106674f	Strikers 1945 Plus	Psikyo		
+1a4339ee6a131862ccfd25dceea1b4777635add6	super-dodge-ball	mvs-1a4339ee	Super Dodge Ball	Technos Japan		
+5199b758f610fbda9be9411a69e4cac13a20324a	super-sidekicks	mvs-5199b758	Super Sidekicks	SNK		
+5d8d786fcba252ec7d45f428c8e369ec2b132c31	super-sidekicks-2	mvs-5d8d786f	Super Sidekicks 2	SNK		
+601ccc39c92115a81c08b22bef8dae0e8a1f64ff	super-sidekicks-3	mvs-601ccc39	Super Sidekicks 3: The Next Glory	SNK		
+04db59d5e71fb6c05cc9bd607fff622a3e051472	tecmo-world-soccer-96	mvs-04db59d5	Tecmo World Soccer '96	Tecmo		
+6a8dc483629a8830473400b0294b2cb6c77226c5	the-king-of-fighters-2000	mvs-6a8dc483	The King of Fighters 2000	SNK		
+f6b7a8e915db5415e3bc9e2bd36ae5b554773bf2	the-king-of-fighters-2001	mvs-f6b7a8e9	The King of Fighters 2001	Eolith		
+1aabc926c800e24bb90cc718685f4f451fae10cf	the-king-of-fighters-2002	mvs-1aabc926	The King of Fighters 2002	Eolith		
+632dda39cd5b137097aa6275b69a8193b0691823	the-king-of-fighters-2003	mvs-632dda39	The King of Fighters 2003	SNK Playmore		
+56e643e1aea8b161de2374495d32747621e00a0e	the-king-of-fighters-94	mvs-56e643e1	The King of Fighters '94	SNK		
+63281839f2bfa9d3636fbe9991e6cff8358886d2	the-king-of-fighters-95	mvs-63281839	The King of Fighters '95	SNK		
+f982edcac94861bec6af8bd386a7e965ed653aa7	the-king-of-fighters-96	mvs-f982edca	The King of Fighters '96	SNK		
+ef21bbc4cf05a24662049147f08ae2b050647e51	the-king-of-fighters-97	mvs-ef21bbc4	The King of Fighters '97	SNK		
+319c2772d4da83e85a2029c2bb05e058ad031efe	the-king-of-fighters-98	mvs-319c2772	The King of Fighters '98	SNK		
+6d5d2167fea14e42a5a33ef13e8ed93f3a4c05f9	the-king-of-fighters-99	mvs-6d5d2167	The King of Fighters '99	SNK		
+44b2cb9d3bddebc68ac64785ad47d08854b25ee7	the-last-blade	mvs-44b2cb9d	The Last Blade	SNK		
+37e12d2f51e6dcb9a0ed6c45ee0b71e256b8003e	the-last-blade-2	mvs-37e12d2f	The Last Blade 2	SNK		
+4221ae3f1424d910783d130cd6e8eeda261d5fc0	the-super-spy	mvs-4221ae3f	The Super Spy	SNK		
+f375debd8e25440f641ac3334cd1230d01874fbf	the-ultimate-11	mvs-f375debd	The Ultimate 11: SNK Football Championship	SNK		
+b6b1566bd7d4e9ae96b465b187a9e4f7ed02f26c	thrash-rally	mvs-b6b1566b	Thrash Rally	Alpha Denshi		
+5e7820e6f6c66832c192b0ff730888422b6dcbb4	top-hunter	mvs-5e7820e6	Top Hunter: Roddy & Cathy	SNK		
+e814c27e9688da5c4cdc46f819423e9fd3aba174	top-players-golf	mvs-e814c27e	Top Player's Golf	SNK		
+8f00fa2cb8aa3622e67c57c94aabb15d03c77445	twinkle-star-sprites	mvs-8f00fa2c	Twinkle Star Sprites	ADK		
+49e741df3945958f15a96451e584a1f6397ccaac	viewpoint	mvs-49e741df	Viewpoint	Sammy		
+201b9ef1baff8046a3b6ddb3dd2f9ab04bdc3710	voltage-fighter-gowcaizer	mvs-201b9ef1	Voltage Fighter Gowcaizer	Technos Japan		
+e9a0e3eda593da0e033557391bcfb4f9db01c922	waku-waku-7	mvs-e9a0e3ed	Waku Waku 7	Sunsoft		
+fd7e08b19fb1e8714e5b7426b137bf45e1b6c798	windjammers	mvs-fd7e08b1	Windjammers	Data East		
+a53231d7bbdc459a325421354e7e70583ee3eba7	world-heroes	mvs-a53231d7	World Heroes	Alpha Denshi		
+01aa05358d88130dfa8c843cbd646f5d05d72ff8	world-heroes-2	mvs-01aa0535	World Heroes 2	ADK		
+681bb42c8f21d24321673e0dbcdac45b053f9671	world-heroes-2-jet	mvs-681bb42c	World Heroes 2 Jet	ADK		
+79514c2d727b1ec4436f49611a11f1a75216a63e	world-heroes-perfect	mvs-79514c2d	World Heroes Perfect	ADK		
+f43d4987b2cb28f8316bf63054bd862aa711397d	zed-blade	mvs-f43d4987	Zed Blade	NMK		
+92df884f6161deb2591d632c1b8aa2aad8e5c570	zupapa	mvs-92df884f	Zupapa!	Face		
+# --- Neo Geo CD (105 retail releases) ---
+70e022ecd4aaeb7c198f46a0851660beb30e1c06	2020-super-baseball-cd	cd-japan-70e022ec	2020 Super Baseball			
+8efebd7ccb67b95cb5539bdc83831e55a4d48bc9	3-count-bout-cd	cd-world-8efebd7c	3 Count Bout		Fire Suplex	
+c4462b55fbdb79ba90a8a6843548772915c556c4	adk-world-cd	cd-japan-c4462b55	ADK World			
+a01fc22cc6cd72d97ce6e554b6cebb97642533bd	aero-fighters-2-cd	cd-world-a01fc22c	Aero Fighters 2		Sonic Wings 2	
+2ee7af959444fa4639f2b209ac36c64eefecbf88	aero-fighters-3-cd	cd-japan-2ee7af95	Aero Fighters 3		Sonic Wings 3	
+10353cb1f434793278157dbe3ad1263d84023c1d	aggressors-of-dark-kombat-cd	cd-world-10353cb1	Aggressors of Dark Kombat		Tsuukai Gangan Koushinkyoku	
+757491e25aecd818b7424b1ea5b6dacad7a9aaa2	alpha-mission-ii-cd	cd-japan-757491e2	Alpha Mission II		ASO II - The Last Guardian	
+c40d29ddc304ae95d5666548c9e0d5624db451a6	art-of-fighting-2-cd	cd-world-c40d29dd	Art of Fighting 2		Ryuuko no Ken 2	
+38788c6d2c383f4804850ce18c2bff69812b90df	art-of-fighting-cd	cd-world-38788c6d	Art of Fighting		Ryuuko no Ken	
+11e13c659b41d37a73ce7efcd253d4bc8c59e5eb	baseball-stars-2-cd	cd-japan-11e13c65	Baseball Stars 2			
+6ce07a7cf9c1f3d2e3d0b17542b9340a173882ab	baseball-stars-professional-cd	cd-japan-6ce07a7c	Baseball Stars Professional			
+d1db64599382f77b623eaf5a29ef2610ea07cef6	blues-journey-cd	cd-japan-d1db6459	Blue's Journey		Raguy	
+cc00ff278321dfa074ce7f9f2806e444abf26e7e	breakers-cd	cd-japan-cc00ff27	Breakers			
+e6737463f9b7b3630db6926e2470b67f8351eae6	burning-fight-cd	cd-japan-e6737463	Burning Fight			
+fe0d809a03b630454e92cb98277146ed73d37eef	bust-a-move-cd	cd-japan-fe0d809a	Bust-A-Move		Puzzle Bobble	
+b135479b2ec636f809a5f6c81ce91a1f18d8b33e	choujin-gakuen-gowcaizer-cd	cd-japan-b135479b	Choujin Gakuen - Gowcaizer			
+d1eb6e969ab5544f6b3e3ef0a8616a40bc1a8014	crossed-swords-cd	cd-japan-d1eb6e96	Crossed Swords			
+2abf7476964fcf3ba60d4d93b9d4f18e4da798c3	crossed-swords-ii-cd	cd-japan-2abf7476	Crossed Swords II			
+fe0185f13d5f199cac13a14f7fa782a40cc80fb5	cyber-lip-cd	cd-japan-fe0185f1	Cyber-Lip			
+57c15f54e9612613d4232635c371c5074cf76962	double-dragon-cd	cd-export-57c15f54	Double Dragon			
+725ad0133be12805b8024cc1b44810d1796835e4	double-dragon-cd	cd-japan-725ad013	Double Dragon			
+92ce6fd218ca05189aaa14b698afe446af39b00e	far-east-of-eden-kabuki-klash-cd	cd-japan-92ce6fd2	Far East of Eden - Kabuki Klash		Far East of Eden - Tengai Makyou Shinden	
+d50d7f21e22a4e7d8520365e2574e5fec2bf6c5d	fatal-fury-2-cd	cd-japan-d50d7f21	Fatal Fury 2		Garou Densetsu 2	
+2b5797867e4b1e228a11bf9e98c0ed467220b4a1	fatal-fury-3-road-to-the-final-victory-cd	cd-world-2b579786	Fatal Fury 3 - Road to the Final Victory		Garou Densetsu 3 - Road to the Final Victory	
+5be2f9eed1caeb9dc8925404029cc6724f78c637	fatal-fury-3-road-to-the-final-victory-cd	cd-export-5be2f9ee	Fatal Fury 3 - Road to the Final Victory		Garou Densetsu 3 - Road to the Final Victory	
+b7d9a6556719a46a3ae68197e0079fdd454f321e	fatal-fury-3-road-to-the-final-victory-cd	cd-japan-b7d9a655	Fatal Fury 3 - Road to the Final Victory		Garou Densetsu 3 - Road to the Final Victory	
+edafae44c0f10ef5dfa83b7368b3d7e8dbb7c78e	fatal-fury-3-road-to-the-final-victory-cd	cd-export-edafae44	Fatal Fury 3 - Road to the Final Victory		Garou Densetsu 3 - Road to the Final Victory	
+9ef39dcae1a123d4829eb41e8d113eb029a633bd	fatal-fury-king-of-fighters-cd	cd-japan-9ef39dca	Fatal Fury - King of Fighters		Garou Densetsu - Shukumei no Tatakai	
+104cbb1f89d8db39a542eab72f4aaef891bf2c1b	fatal-fury-special-cd	cd-japan-104cbb1f	Fatal Fury Special		Garou Densetsu Special	
+54891099da48626599f9bb8d27289ff136bc7e2f	fatal-fury-special-cd	cd-world-54891099	Fatal Fury Special		Garou Densetsu Special	
+566d250ff57d10937dae7d64c56e060bbfe18f18	football-frenzy-cd	cd-japan-566d250f	Football Frenzy			
+9f967a5d9dd8bcf7eb13449addfd1449b432fb80	galaxy-fight-universal-warriors-cd	cd-japan-9f967a5d	Galaxy Fight - Universal Warriors			
+2e313ef3fba8a482cdb7d9fced6403f9e2cfbd06	ghost-pilots-cd	cd-world-2e313ef3	Ghost Pilots			
+b2e10f4e4b8cec3356f53ace88a2326933c67a63	ironclad-tesshou-rusha-cd	cd-japan-b2e10f4e	Ironclad - Tesshou Rusha		Choutetsu Brikin'ger	
+cd8f04b229ec8439379945d04830a26ece021e8d	janshin-densetsu-quest-of-jongmaster-cd	cd-japan-cd8f04b2	Janshin Densetsu - Quest of Jongmaster			
+ac9975c94e8e4d13e961358546a73c7489e7b451	karnovs-revenge-cd	cd-japan-ac9975c9	Karnov's Revenge		Fighter's History Dynamite	
+6645548b116c339e6fa26ecdd125e7f396738b81	last-resort-cd	cd-japan-6645548b	Last Resort			
+1067a728b14d6a17fa4be69737b76f858946d561	league-bowling-cd	cd-japan-1067a728	League Bowling			
+6e431b7e2d0a03d31e44786fa62879b308b28991	magical-drop-2-cd	cd-japan-6e431b7e	Magical Drop 2			
+7032f7a0e386d1135d39926fd0f2c8955b4f0282	magician-lord-cd	cd-japan-7032f7a0	Magician Lord			
+bdbce534ec91f947c9d0c326b025b8042010bacd	mahjong-kyou-retsuden-nishi-nihon-hen-cd	cd-japan-bdbce534	Mahjong-kyou Retsuden - Nishi Nihon-hen			
+264a1edff790d91f7ba0eba875f47760bc4d8987	metal-slug-2-cd	cd-world-264a1edf	Metal Slug 2			
+2ddb6109cf6539a5f1cc48b65e98c1567bffb35d	metal-slug-cd	cd-japan-2ddb6109	Metal Slug			
+d03fb2e78c9bec8e7a0c7f3664c2b01d8702e313	mutation-nation-cd	cd-japan-d03fb2e7	Mutation Nation			
+b48f45aa508f17722bf09acf4cfbfec2db72b321	nam-1975-cd	cd-japan-b48f45aa	Nam-1975			
+5f9adbe5971cebbe6584e23de83671ff4848b155	neo-drift-out-new-technology-cd	cd-japan-5f9adbe5	Neo Drift Out - New Technology			
+ae6ed158f30a25dde57af8eaf694ceddb6f811b0	neo-geo-cd-special-cd	cd-japan-ae6ed158	Neo-Geo CD Special			
+b97f982202f547a9380d99d231ca46fe4072a59a	neo-turf-masters-cd	cd-japan-b97f9822	Neo Turf Masters		Big Tournament Golf	
+18fcae24bc913affb24b7f1c13b4dbd223b85d1e	ninja-combat-cd	cd-japan-18fcae24	Ninja Combat			
+81f0ab8a52f98b84ee1c8dda52f8f7e2241653bc	ninja-commando-cd	cd-japan-81f0ab8a	Ninja Commando			
+08f7f3a42b5e307726ff815103682a0b3b58486b	ninja-masters-haou-ninpou-chou-cd	cd-japan-08f7f3a4	Ninja Master's - Haou Ninpou Chou			
+7674a9646da252883517482578e161dc997729b6	overtop-cd	cd-japan-7674a964	OverTop			
+1e43d9e85d93b65e3ceb8b4d2acaf204775d1f97	pleasuregoal-5-on-5-mini-soccer-cd	cd-japan-1e43d9e8	PleasureGoal - 5 on 5 Mini Soccer		Futsal - 5 on 5 Mini Soccer	
+ea5fb5b4d3f4e9c87356feffb675a8017f3b302e	power-spikes-ii-cd	cd-japan-ea5fb5b4	Power Spikes II			
+447e1404415214dd1ea87676a3e01bd1599a84bb	pulstar-cd	cd-japan-447e1404	Pulstar			
+ca60b2841f9fea6f481a5499b7c218607ae928a4	puzzled-cd	cd-world-ca60b284	Puzzled		Joy Joy Kid	
+d1a3102571ac4b332348501fd1a9f36f92091c9a	quiz-king-of-fighters-cd	cd-japan-d1a31025	Quiz King of Fighters			
+03f68e98c9ecabf00930fbb5d9425c5973e13c86	ragnagard-cd	cd-japan-03f68e98	Ragnagard		Shinouken	
+c8f4835ef22f5dd5e392fe50fb47171d9ba71058	rally-chase-cd	cd-japan-c8f4835e	Rally Chase			
+1d59ef8ecfa265763f1e38e7eb94f89992d6ca2f	rb2-the-newcomers-real-bout-fatal-fury-2-cd	cd-japan-1d59ef8e	RB2 - The Newcomers - Real Bout Fatal Fury 2		RB2 - The Newcomers - Real Bout Garou Densetsu 2	
+4db55d3368c17c472d4a2e2f8aa4f1eb14fcc5b7	real-bout-fatal-fury-cd	cd-world-4db55d33	Real Bout Fatal Fury		Real Bout Garou Densetsu	
+96a06032d7eeebeff12b1ceed829e277d025f317	real-bout-fatal-fury-special-cd	cd-world-96a06032	Real Bout Fatal Fury Special		Real Bout Garou Densetsu Special	
+3c36490e35606222a80f1cd808ff3c0899e918d8	riding-hero-cd	cd-japan-3c36490e	Riding Hero			
+34ae7ad690eb4c814069f017802c6847efeacc7a	robo-army-cd	cd-japan-34ae7ad6	Robo Army			
+995550b7ad18493ab98fc6fdaa277345d829c57a	samurai-shodown-cd	cd-japan-995550b7	Samurai Shodown		Samurai Spirits	
+b44136c2255b17a880020d1973914b5f679c8184	samurai-shodown-ii-cd	cd-world-b44136c2	Samurai Shodown II		Shin Samurai Spirits - Haoumaru Jigokuhen	
+10989a137cb71c63f3b257e9d2155bbb3f49461b	samurai-shodown-iii-cd	cd-world-10989a13	Samurai Shodown III		Samurai Spirits - Zankurou Musouken	
+91bdec124ae04ed6d31572228f674487d0bd6dc3	samurai-shodown-iv-amakusas-revenge-cd	cd-world-91bdec12	Samurai Shodown IV - Amakusa's Revenge		Samurai Spirits - Amakusa Kourin	
+14a5cc6b03da8cf7c01ed8c1b282c04d3137719f	savage-reign-cd	cd-export-14a5cc6b	Savage Reign		Fuuun Mokushiroku - Kakutou Sousei	
+7b33223d7c3b17a80f6375a5edc036f0f97dd4af	savage-reign-cd	cd-world-7b33223d	Savage Reign		Fuuun Mokushiroku - Kakutou Sousei	
+84b93c4210d69349f5d361c5923ec951d22458cf	sengoku-2-cd	cd-japan-84b93c42	Sengoku 2		Sengoku Denshou 2	
+47d2c1f4592718137094bf7d1c75d75b11ecef6c	sengoku-cd	cd-japan-47d2c1f4	Sengoku		Sengoku Denshou	
+9a7c2e05c4193b664e6ed114a75a2eed8a08794a	shinsetsu-samurai-spirits-bushidou-retsuden-cd	cd-japan-9a7c2e05	Shinsetsu Samurai Spirits - Bushidou Retsuden			
+563ac3283d2b99a229d7dd4954d72a2b6a242e3a	shougi-no-tatsujin-master-of-syougi-cd	cd-japan-563ac328	Shougi no Tatsujin - Master of Syougi			
+98d1718918fe97716ab17fd93dc98d17baaeb26d	soccer-brawl-cd	cd-world-98d17189	Soccer Brawl			
+506375f8bf93fa8c54d61b57d22f1cbc3939f2e5	stakes-winner-gi-kanzen-seiha-e-no-michi-cd	cd-japan-506375f8	Stakes Winner - GI Kanzen Seiha e no Michi			
+cff357a377825d4aef9c1cb3e2a1505887e31ff6	street-hoop-cd	cd-world-cff357a3	Street Hoop		Dunk Dream|Street Slam	
+3ec04a64c7c6dc16d9733aaf10ee900c4bd37860	super-sidekicks-2-the-world-championship-cd	cd-japan-3ec04a64	Super Sidekicks 2 - The World Championship		Tokuten-ou 2	
+601f6703001eb91e68aaa04f91d6604fcbe7c362	super-sidekicks-3-the-next-glory-cd	cd-world-601f6703	Super Sidekicks 3 - The Next Glory		Tokuten-ou 3 - Eikou e no Chousen	
+cb15365c5066d23fe8983eef7d5cabb21d2f5d23	super-sidekicks-tokuten-ou-cd	cd-japan-cb15365c	Super Sidekicks - Tokuten-ou			
+44a1b153e888f9993d1c0017898e1e13167fb794	the-king-of-fighters-94-cd	cd-world-44a1b153	The King of Fighters '94			
+83f08b86857f0254ba77a1448c72889a87b6cb4b	the-king-of-fighters-94-cd	cd-world-83f08b86	The King of Fighters '94			
+482eb499329e757d14d71e6d73350fad89a5a0a0	the-king-of-fighters-95-cd	cd-japan-482eb499	The King of Fighters '95			
+7f22353095d30d0b3e909efccf70e832db1e6ca9	the-king-of-fighters-95-cd	cd-world-7f223530	The King of Fighters '95			
+d6775023136be9741397166cb5622a19dc387824	the-king-of-fighters-96-cd	cd-world-d6775023	The King of Fighters '96			
+2d276b6261cf35b8e7592839555dc4fa1e5d0f69	the-king-of-fighters-96-neogeo-collection-cd	cd-japan-2d276b62	The King of Fighters '96 NeoGeo Collection			
+61b39df8a451247a241a404e63f7cf85a4cd9b8e	the-king-of-fighters-97-cd	cd-japan-61b39df8	The King of Fighters '97			
+3fc80d0a7681bca903826511b9e60ec724b6570b	the-king-of-fighters-98-the-slugfest-cd	cd-japan-3fc80d0a	The King of Fighters '98 - The Slugfest		King of Fighters '98, The - Dream Match Never Ends	
+ecde80416e60ef15bdbd3277b4b3332db1c7b345	the-king-of-fighters-99-millennium-battle-cd	cd-world-ecde8041	The King of Fighters '99 - Millennium Battle		King of Fighters '99, The	
+7c00170fe10fc6c5b140737c5327b6c0569a8696	the-last-blade-2-cd	cd-japan-7c00170f	The Last Blade 2		Bakumatsu Roman Daini Maku - Gekka no Kenshi - Tsuki ni Saku Hana, Chiri Yuku Hana	
+b5f987cbb33f5b4dd0cb03603dab0bd729741ba2	the-last-blade-cd	cd-japan-b5f987cb	The Last Blade		Bakumatsu Roman - Gekka no Kenshi	
+1585cc848cd99a59ccd8a3c7d13a4c656408f794	the-next-thing-king-of-the-monsters-2-cd	cd-world-1585cc84	The Next Thing - King of the Monsters 2			
+4f3b1be31c05ff8530c9dcb6c01580bccacdf667	the-path-of-the-warrior-art-of-fighting-3-cd	cd-world-4f3b1be3	The Path of the Warrior - Art of Fighting 3		Art of Fighting - Ryuuko no Ken Gaiden	
+e3286e372626545e3b9221572b7c83f32d321121	the-super-spy-cd	cd-japan-e3286e37	The Super Spy			
+a64aca564f16a7bf21a8b51cb48888359cbcc6ee	top-hunter-roddy-and-cathy-cd	cd-japan-a64aca56	Top Hunter - Roddy & Cathy			
+b48dd48857ade0d36df07807af58113d751d2f83	top-players-golf-cd	cd-japan-b48dd488	Top Player's Golf			
+81a8125f381c5ad6b064a45df4966ce17457ea91	twinkle-star-sprites-cd	cd-japan-81a8125f	Twinkle Star Sprites			
+fb3cefa8b80928d59494f3c60a3aa227864d4d88	viewpoint-cd	cd-japan-fb3cefa8	Viewpoint			
+d70271a680bd2c06f4dd85a173fe920b6f069215	windjammers-cd	cd-japan-d70271a6	Windjammers		Flying Power Disc	
+6df384d0d8fc2a361938532a89e23a8ba04c445d	world-heroes-2-cd	cd-japan-6df384d0	World Heroes 2			
+4664855725460daca6de7c21bc4a779818d70200	world-heroes-2-jet-cd	cd-japan-46648557	World Heroes 2 Jet			
+cee29c8e50ab9ef8c5893da1afa6e9160168c02e	world-heroes-cd	cd-japan-cee29c8e	World Heroes			
+0b3926128f610bc8145b3e4e8392af3c6e256cc7	world-heroes-perfect-cd	cd-export-0b392612	World Heroes Perfect			
+67a0d1f3577afe55ca3ee678aab10f76658042e2	world-heroes-perfect-cd	cd-world-67a0d1f3	World Heroes Perfect			
+582fb6cc9d11bd889a6bbfded6c0f8a5a2072799	zintrick-cd	cd-japan-582fb6cc	ZinTricK		Oshidashi Zintrick	
