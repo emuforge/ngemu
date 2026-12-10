@@ -7,9 +7,10 @@
 //!   "Bankswitching", "Sprite graphics format", "NEO-PVC", "Cartridge header".
 //! - TerraOnion `.neo` container specification (4 KiB header starting with `"NEO"`).
 
-use std::io::{Cursor, Read};
-
 use sha1::{Digest, Sha1};
+
+/// Maximum single ROM chip size accepted from a `.zip` archive (128 MiB).
+const MAX_ROM_ENTRY: u64 = 128 << 20;
 
 /// Runtime cartridge board hardware type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,9 +102,9 @@ impl Cartridge {
         Ok(Self::finalize(p_rom, s_rom, m_rom, v_rom_a, v_rom_b, c_rom))
     }
 
-    /// Parse a MAME-style Neo Geo `.zip` ROM set.
+    /// Parse a MAME-style Neo Geo `.zip` ROM set (or a `.zip` containing a `.neo` image).
     fn from_zip(bytes: &[u8]) -> Result<Self, String> {
-        let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        let archive = forge_zip::Archive::open(bytes)
             .map_err(|e| format!("failed to open zip archive: {e}"))?;
 
         let mut p_parts: Vec<(u32, Vec<u8>)> = Vec::new();
@@ -111,23 +112,24 @@ impl Cartridge {
         let mut m_parts: Vec<(u32, Vec<u8>)> = Vec::new();
         let mut v_parts: Vec<(u32, Vec<u8>)> = Vec::new();
         let mut c_parts: Vec<(u32, Vec<u8>)> = Vec::new();
+        let mut neo_idx: Option<usize> = None;
 
-        for i in 0..archive.len() {
-            let mut file =
-                archive.by_index(i).map_err(|e| format!("failed to read zip entry {i}: {e}"))?;
-            if file.is_dir() {
+        for (i, entry) in archive.entries().iter().enumerate() {
+            if entry.is_dir() {
                 continue;
             }
-            let name = file
-                .name()
-                .map_err(|e| format!("failed to read zip entry name: {e}"))?
-                .to_ascii_lowercase();
+            let name = entry.name().to_ascii_lowercase();
             let base = name.rsplit('/').next().unwrap_or(&name);
+            if base.ends_with(".neo") {
+                neo_idx = Some(i);
+                continue;
+            }
             let Some((kind, idx)) = classify_mame_rom(base) else {
                 continue;
             };
-            let mut data = Vec::with_capacity(file.size() as usize);
-            file.read_to_end(&mut data).map_err(|e| format!("failed to decompress {base}: {e}"))?;
+            let data = archive
+                .read_entry(i, MAX_ROM_ENTRY)
+                .map_err(|e| format!("failed to decompress {base}: {e}"))?;
             match kind {
                 RomKind::P => p_parts.push((idx, data)),
                 RomKind::S => s_parts.push((idx, data)),
@@ -138,6 +140,12 @@ impl Cartridge {
         }
 
         if p_parts.is_empty() {
+            if let Some(idx) = neo_idx {
+                let data = archive
+                    .read_entry(idx, MAX_ROM_ENTRY)
+                    .map_err(|e| format!("failed to decompress .neo entry: {e}"))?;
+                return Self::from_neo(&data);
+            }
             return Err("zip archive contains no Neo Geo P-ROM files".into());
         }
 
@@ -599,5 +607,89 @@ mod tests {
         // After swapping 2 MiB halves per ROM, tile $0000 is blank and tile $8000 carries the data.
         assert!(out[0..128].iter().all(|&b| b == 0));
         assert!(out[0x40_0000..0x40_0080].iter().any(|&b| b != 0));
+    }
+
+    fn make_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        fn crc32(data: &[u8]) -> u32 {
+            let mut c = 0xFFFF_FFFFu32;
+            for &b in data {
+                c ^= u32::from(b);
+                for _ in 0..8 {
+                    c = (c >> 1) ^ (0xEDB8_8320 & (0u32.wrapping_sub(c & 1)));
+                }
+            }
+            !c
+        }
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        for &(name, data) in entries {
+            let off = out.len() as u32;
+            let crc = crc32(data);
+            let len = data.len() as u32;
+            let nlen = name.len() as u16;
+            out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // stored
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&nlen.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(data);
+
+            cd.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&crc.to_le_bytes());
+            cd.extend_from_slice(&len.to_le_bytes());
+            cd.extend_from_slice(&len.to_le_bytes());
+            cd.extend_from_slice(&nlen.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&off.to_le_bytes());
+            cd.extend_from_slice(name.as_bytes());
+        }
+        let cd_off = out.len() as u32;
+        let cd_len = cd.len() as u32;
+        let count = entries.len() as u16;
+        out.extend_from_slice(&cd);
+        out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_len.to_le_bytes());
+        out.extend_from_slice(&cd_off.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn from_bytes_loads_mame_zip_archive_with_p_and_c_roms() {
+        let mut p1 = vec![0u8; 0x200];
+        p1[0x100..0x107].copy_from_slice(b"NEO-GEO");
+        p1[0x108..0x10A].copy_from_slice(&0x0201u16.to_be_bytes());
+        let s1 = vec![0x11u8; 0x100];
+        let c1 = vec![0xAAu8; 64];
+        let c2 = vec![0x55u8; 64];
+        let zip_bytes = make_stored_zip(&[
+            ("201-p1.rom", &p1),
+            ("201-s1.rom", &s1),
+            ("201-c1.rom", &c1),
+            ("201-c2.rom", &c2),
+        ]);
+        let cart = Cartridge::from_bytes(&zip_bytes).unwrap();
+        assert_eq!(cart.ngh_id, 0x0201);
+        assert_eq!(cart.p_rom.len(), 0x200);
+        assert_eq!(cart.s_rom.len(), 0x100);
+        assert_eq!(cart.c_tiles.len(), 32);
     }
 }

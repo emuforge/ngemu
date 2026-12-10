@@ -15,9 +15,9 @@ workspace = true
 forge-disc.workspace = true
 forge-state.workspace = true
 forge-z80.workspace = true
+forge-zip.workspace = true
 ng-bios = { path = "../ng-bios" }
 ng-m68000 = { path = "../ng-m68000" }
 ng-video = { path = "../ng-video" }
 ng-ym2610 = { path = "../ng-ym2610" }
 sha1 = "0.10"
-zip = { version = "9.9", default-features = false, features = ["deflate"] }

@@ -2,9 +2,6 @@
 //! (MVS, AES, and Neo Geo CD / CDZ) and joins the core to it.
 #![deny(unsafe_code)]
 
-use std::fs;
-use std::path::Path;
-
 use forge_app::screen::Screen;
 use forge_app::standalone::{
     Button, Console, Core, Emulator, Input, Opens, PLAYERS, Setting, Start, Values,
@@ -63,6 +60,7 @@ static SETTINGS: [Setting; 3] = [
         at_reset: true,
         on_controls: false,
         excludes: "",
+        per_game: false,
     },
     Setting {
         name: "region",
@@ -72,6 +70,7 @@ static SETTINGS: [Setting; 3] = [
         at_reset: true,
         on_controls: false,
         excludes: "",
+        per_game: false,
     },
     Setting {
         name: "cd_speed",
@@ -81,6 +80,7 @@ static SETTINGS: [Setting; 3] = [
         at_reset: false,
         on_controls: false,
         excludes: "",
+        per_game: false,
     },
 ];
 
@@ -89,14 +89,14 @@ pub static EMULATOR: Emulator = Emulator {
     name: "ngemu",
     version: env!("CARGO_PKG_VERSION"),
     commit: option_env!("EMUFORGE_BUILD_COMMIT"),
-    files: &["neo", "cue", "chd", "zip"],
+    files: &["neo", "zip"],
     buttons: &BUTTONS,
     own_screen: false,
     settings: &SETTINGS,
     help: "\
 Gamepad: D-pad or left stick, A (bottom), B (right), C (left), D (top)
 MVS / AES / CD: Start, Select, L1 (Coin on MVS), R1 (Service)",
-    load: |game, start| Ok(Box::new(Game::load_cart(game, start, None)?)),
+    load: |game, start| Ok(Box::new(Game::load_cart(game, start)?)),
 };
 
 fn region_from_name(name: &str) -> Option<Region> {
@@ -131,37 +131,26 @@ fn settings_from_start(start: &Start, name: Option<&str>) -> Settings {
     Settings { system, region, cd_speed }
 }
 
-fn is_disc_path(path: &Path) -> bool {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    ext == "cue" || ext == "chd" || Disc::is_in_zip(path)
-}
-
 struct Game {
     console: NeoGeo,
     id_data: Vec<u8>,
 }
 
 impl Game {
-    fn open(path: &Path, start: &Start) -> Result<Box<dyn Console>, String> {
-        let name = path.file_name().and_then(|n| n.to_str());
-        if is_disc_path(path) {
-            let disc = Disc::open(path)?;
-            let mut console = NeoGeo::new();
-            console.set_settings(settings_from_start(start, name));
-            console.load_cd(disc)?;
-            let id_data = console.title_id().as_bytes().to_vec();
-            if let Some(save) = start.battery(&id_data)? {
-                console.load_save_ram(&save);
-            }
-            return Ok(Box::new(Self { console, id_data }));
+    fn load_disc(disc: Disc, start: &Start) -> Result<Box<dyn Console>, String> {
+        let mut console = NeoGeo::new();
+        console.set_settings(settings_from_start(start, start.game_name()));
+        console.load_cd(disc)?;
+        let id_data = console.title_id().as_bytes().to_vec();
+        if let Some(save) = start.battery(&id_data)? {
+            console.load_save_ram(&save);
         }
-        let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        Ok(Box::new(Self::load_cart(&bytes, start, name)?))
+        Ok(Box::new(Self { console, id_data }))
     }
 
-    fn load_cart(bytes: &[u8], start: &Start, name: Option<&str>) -> Result<Self, String> {
+    fn load_cart(bytes: &[u8], start: &Start) -> Result<Self, String> {
         let mut console = NeoGeo::new();
-        console.set_settings(settings_from_start(start, name));
+        console.set_settings(settings_from_start(start, start.game_name()));
         console.load_cartridge(bytes)?;
         let id_data = console.title_id().as_bytes().to_vec();
         if let Some(save) = start.battery(&id_data)? {
@@ -246,8 +235,8 @@ impl Console for Game {
     }
 }
 
-/// The core as a front end takes it.
-pub static CORE: Core = Core { emulator: &EMULATOR, opens: Opens::Paths(Game::open) };
+/// The core as a front end takes it: cartridges are read whole, and discs are opened.
+pub static CORE: Core = Core { emulator: &EMULATOR, opens: Opens::Discs(Game::load_disc) };
 
 /// Desktop metadata (icon and desktop entry).
 pub const DESKTOP: forge_app::desktop::App = forge_app::desktop::App {
@@ -260,7 +249,7 @@ pub const DESKTOP: forge_app::desktop::App = forge_app::desktop::App {
 #[cfg(not(target_os = "android"))]
 pub fn main() -> std::process::ExitCode {
     forge_app::desktop::set(DESKTOP);
-    forge_app::standalone::main_with_paths(&EMULATOR, Game::open)
+    forge_app::standalone::main_with_discs(&EMULATOR, Game::load_disc)
 }
 
 /// Android entry point.
@@ -268,5 +257,5 @@ pub fn main() -> std::process::ExitCode {
 #[allow(unsafe_code, reason = "the activity finds the app by this name")]
 #[unsafe(no_mangle)]
 fn android_main(app: forge_app::standalone::AndroidApp) {
-    forge_app::standalone::android_main_with_paths(&EMULATOR, Game::open, app);
+    forge_app::standalone::android_main_with_discs(&EMULATOR, Game::load_disc, app);
 }
