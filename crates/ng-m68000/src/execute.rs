@@ -20,9 +20,9 @@ impl Cpu {
     ) -> Result<bool, AddressError> {
         match op >> 12 {
             0x0 => self.exec_group_0(bus, op),
-            0x1 => self.exec_move(bus, op, Size::Byte),
-            0x2 => self.exec_move(bus, op, Size::Long),
-            0x3 => self.exec_move(bus, op, Size::Word),
+            0x1 => self.exec_move::<B, 0>(bus, op),
+            0x2 => self.exec_move::<B, 2>(bus, op),
+            0x3 => self.exec_move::<B, 1>(bus, op),
             0x4 => self.exec_group_4(bus, op),
             0x5 => self.exec_group_5(bus, op),
             0x6 => self.exec_group_6(bus, op),
@@ -192,6 +192,7 @@ impl Cpu {
         Ok(false)
     }
 
+    #[inline(always)]
     fn exec_bit_op<B: Bus>(
         &mut self,
         bus: &mut B,
@@ -288,13 +289,17 @@ impl Cpu {
         Ok(false)
     }
 
-    /// Groups 1, 2, 3: MOVE and MOVEA.
-    fn exec_move<B: Bus>(
+    /// Groups 1, 2, 3: MOVE and MOVEA (const-specialized on `SZ`: 0=Byte, 1=Word, 2=Long).
+    fn exec_move<B: Bus, const SZ: u8>(
         &mut self,
         bus: &mut B,
         op: u16,
-        size: Size,
     ) -> Result<bool, AddressError> {
+        let size = match SZ {
+            0 => Size::Byte,
+            1 => Size::Word,
+            _ => Size::Long,
+        };
         let src_mode = ((op >> 3) & 7) as u8;
         let src_reg = (op & 7) as u8;
         let dst_mode = ((op >> 6) & 7) as u8;

@@ -21,6 +21,7 @@ impl Stateful for Cpu {
                 cycles,
                 next_irq_check,
                 current_ir,
+                loop_dirty,
             } = self;
             d.state(io);
             a.state(io);
@@ -41,6 +42,7 @@ impl Stateful for Cpu {
                     io.fail("MC68000 IPL level exceeds 7");
                 }
                 *next_irq_check = *cycles;
+                *loop_dirty = true;
             }
         });
     }

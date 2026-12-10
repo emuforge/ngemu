@@ -176,8 +176,8 @@ impl FmChannel {
 pub(crate) struct FmTables {
     /// 1024-entry quarter-wave log-sine table (Yamaha 12-bit 4.8 fixed attenuation).
     sin_att: [u16; 1024],
-    /// 256-entry exponential conversion table (fractional 8-bit attenuation to linear).
-    exp_lut: [u16; 256],
+    /// Pre-shifted linear magnitude for every non-zero `total_att` (`0..3328`, i.e. `shift < 13`).
+    exp_full: [i16; 3328],
 }
 
 impl FmTables {
@@ -195,7 +195,13 @@ impl FmTables {
             let v = 2.0f64.powf(-(i as f64) / 256.0) * 2048.0;
             *slot = v.round() as u16;
         }
-        Self { sin_att, exp_lut }
+        let mut exp_full = [0i16; 3328];
+        for (total_att, slot) in exp_full.iter_mut().enumerate() {
+            let shift = total_att >> 8;
+            let mag = i32::from(exp_lut[total_att & 0xFF]) << 2;
+            *slot = (mag >> shift) as i16;
+        }
+        Self { sin_att, exp_full }
     }
 
     /// Evaluate a single operator output given 10-bit phase + modulation input and
@@ -206,14 +212,14 @@ impl FmTables {
             return 0;
         }
         let idx = (phase10 & 0x3FF) as usize;
-        let total_att = u32::from(self.sin_att[idx]) + (u32::from(att10) << 2);
-        let shift = total_att >> 8;
-        if shift >= 13 {
+        let total_att = usize::from(self.sin_att[idx]) + (usize::from(att10) << 2);
+        if total_att >= 3328 {
             return 0;
         }
-        let mag = i32::from(self.exp_lut[(total_att & 0xFF) as usize]) << 2;
-        let out = mag >> shift;
-        if idx >= 512 { -out } else { out }
+        let out = i32::from(self.exp_full[total_att]);
+        // Branchless negation for the negative half-wave (`idx >= 512`).
+        let sign = -((idx >> 9) as i32);
+        (out ^ sign).wrapping_sub(sign)
     }
 }
 
@@ -301,89 +307,24 @@ pub(crate) fn step_fm_channel(
 
     let mut op_out = [0i32; 4];
 
-    for op_idx in 0..4 {
-        let op = &mut ch.ops[op_idx];
-        op.phase = op.phase.wrapping_add(op.phase_inc) & 0xF_FFFF;
+    ch.ops[0].phase = ch.ops[0].phase.wrapping_add(ch.ops[0].phase_inc) & 0xF_FFFF;
+    ch.ops[1].phase = ch.ops[1].phase.wrapping_add(ch.ops[1].phase_inc) & 0xF_FFFF;
+    ch.ops[2].phase = ch.ops[2].phase.wrapping_add(ch.ops[2].phase_inc) & 0xF_FFFF;
+    ch.ops[3].phase = ch.ops[3].phase.wrapping_add(ch.ops[3].phase_inc) & 0xF_FFFF;
 
-        // Envelope generator (ticks every 3 FM samples).
-        if tick_eg && !matches!(op.env_state, EnvState::Off) {
-            let keycode = if let Some((fnums, blocks)) = ch_slot_fnums {
-                let (fnum, block) = match op_idx {
-                    0 => (fnums[0], blocks[0]),
-                    1 => (fnums[1], blocks[1]),
-                    2 => (fnums[2], blocks[2]),
-                    _ => (ch.fnum, ch.block),
-                };
-                ((block << 2) | ((fnum >> 9) as u8 & 3)) & 31
-            } else {
-                ((ch.block << 2) | ((ch.fnum >> 9) as u8 & 3)) & 31
-            };
-            let ksr = keycode >> (3 - op.ks);
-            let raw_rate = match op.env_state {
-                EnvState::Attack => op.ar * 2,
-                EnvState::Decay => op.dr * 2,
-                EnvState::Sustain => op.sr * 2,
-                EnvState::Release => op.rr * 4 + 2,
-                EnvState::Off => 0,
-            };
-            if raw_rate > 0 {
-                let eff_rate = (raw_rate + ksr).min(63);
-                let shift = (11u8.saturating_sub(eff_rate >> 2)) as u32;
-                if (eg_clock & ((1u32 << shift) - 1)) == 0 {
-                    let step_idx = ((eg_clock >> shift) & 7) as usize;
-                    let row = if eff_rate >= 48 {
-                        usize::from(eff_rate - 48).min(15)
-                    } else {
-                        usize::from((eff_rate & 3) + 8)
-                    };
-                    let delta = u16::from(EG_INC[row][step_idx]);
-                    match op.env_state {
-                        EnvState::Attack => {
-                            if eff_rate >= 62 {
-                                op.env_level = 0;
-                            } else if delta > 0 {
-                                let step = ((u32::from(op.env_level) * u32::from(delta)) >> 4) + 1;
-                                op.env_level = op.env_level.saturating_sub(step as u16);
-                            }
-                            if op.env_level == 0 {
-                                op.env_state = EnvState::Decay;
-                            }
-                        }
-                        EnvState::Decay => {
-                            let sl_target = if op.sl == 15 { 992 } else { u16::from(op.sl) << 5 };
-                            op.env_level = op.env_level.saturating_add(delta).min(1023);
-                            if op.env_level >= sl_target {
-                                op.env_state = EnvState::Sustain;
-                            }
-                        }
-                        EnvState::Sustain => {
-                            op.env_level = op.env_level.saturating_add(delta).min(1023);
-                            if op.env_level >= 1023 {
-                                op.env_state = EnvState::Off;
-                            }
-                        }
-                        EnvState::Release => {
-                            op.env_level = op.env_level.saturating_add(delta).min(1023);
-                            if op.env_level >= 1023 {
-                                op.env_state = EnvState::Off;
-                            }
-                        }
-                        EnvState::Off => {}
-                    }
-                }
-            }
-        }
+    if tick_eg {
+        step_fm_eg(ch, ch_slot_fnums, eg_clock);
     }
 
     // Helper for computing operator attenuation (env + TL + AM).
-    let am_shift = match ch.ams {
-        1 => 3,
-        2 => 1,
-        3 => 0,
-        _ => 8,
+    let am_val = match ch.ams {
+        1 => lfo_am >> 3,
+        2 => lfo_am >> 1,
+        3 => lfo_am,
+        _ => 0,
     };
     let att_for = |op: &FmOperator| -> u16 {
-        let am = if op.am_on && ch.ams > 0 { lfo_am >> am_shift } else { 0 };
+        let am = if op.am_on { am_val } else { 0 };
         op.env_level.saturating_add(u16::from(op.tl) << 3).saturating_add(am).min(1023)
     };
 
@@ -398,7 +339,7 @@ pub(crate) fn step_fm_channel(
     ch.ops[0].out_prev[1] = ch.ops[0].out_prev[0];
     ch.ops[0].out_prev[0] = op_out[0];
 
-    if !emit {
+    if !emit || (!ch.pan_l && !ch.pan_r) {
         return (0, 0);
     }
 
@@ -475,4 +416,73 @@ pub(crate) fn step_fm_channel(
     let l = if ch.pan_l { mix } else { 0 };
     let r = if ch.pan_r { mix } else { 0 };
     (l, r)
+}
+
+/// Advance the envelope generator for all 4 operators on `ch` (called every 3rd FM sample).
+#[inline(never)]
+fn step_fm_eg(ch: &mut FmChannel, ch_slot_fnums: Option<([u16; 3], [u8; 3])>, eg_clock: u32) {
+    let ch_kc = ((ch.block << 2) | ((ch.fnum >> 9) as u8 & 3)) & 31;
+    for op_idx in 0..4 {
+        let op = &mut ch.ops[op_idx];
+        if matches!(op.env_state, EnvState::Off) {
+            continue;
+        }
+        let keycode = if let Some((fnums, blocks)) = ch_slot_fnums {
+            if op_idx < 3 {
+                ((blocks[op_idx] << 2) | ((fnums[op_idx] >> 9) as u8 & 3)) & 31
+            } else {
+                ch_kc
+            }
+        } else {
+            ch_kc
+        };
+        let ksr = keycode >> (3 - op.ks);
+        let raw_rate = match op.env_state {
+            EnvState::Attack => op.ar * 2,
+            EnvState::Decay => op.dr * 2,
+            EnvState::Sustain => op.sr * 2,
+            EnvState::Release => op.rr * 4 + 2,
+            EnvState::Off => 0,
+        };
+        if raw_rate > 0 {
+            let eff_rate = (raw_rate + ksr).min(63);
+            let shift = (11u8.saturating_sub(eff_rate >> 2)) as u32;
+            if (eg_clock & ((1u32 << shift) - 1)) == 0 {
+                let step_idx = ((eg_clock >> shift) & 7) as usize;
+                let row = if eff_rate >= 48 {
+                    usize::from(eff_rate - 48).min(15)
+                } else {
+                    usize::from((eff_rate & 3) + 8)
+                };
+                let delta = u16::from(EG_INC[row][step_idx]);
+                match op.env_state {
+                    EnvState::Attack => {
+                        if eff_rate >= 62 {
+                            op.env_level = 0;
+                        } else if delta > 0 {
+                            let step = ((u32::from(op.env_level) * u32::from(delta)) >> 4) + 1;
+                            op.env_level = op.env_level.saturating_sub(step as u16);
+                        }
+                        if op.env_level == 0 {
+                            op.env_state = EnvState::Decay;
+                        }
+                    }
+                    EnvState::Decay => {
+                        let sl_target = if op.sl == 15 { 992 } else { u16::from(op.sl) << 5 };
+                        op.env_level = op.env_level.saturating_add(delta).min(1023);
+                        if op.env_level >= sl_target {
+                            op.env_state = EnvState::Sustain;
+                        }
+                    }
+                    EnvState::Sustain | EnvState::Release => {
+                        op.env_level = op.env_level.saturating_add(delta).min(1023);
+                        if op.env_level >= 1023 {
+                            op.env_state = EnvState::Off;
+                        }
+                    }
+                    EnvState::Off => {}
+                }
+            }
+        }
+    }
 }

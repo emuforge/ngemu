@@ -100,6 +100,12 @@ impl Stateful for Ym2610 {
             b.step_size.state(io);
             if io.loading() {
                 self.recompute_all_phase_incs();
+                self.adpcm_a_active = 0;
+                for (i, ch) in self.adpcm_a.iter().enumerate() {
+                    if ch.playing || ch.sample != 0 {
+                        self.adpcm_a_active |= 1 << i;
+                    }
+                }
             }
         });
     }

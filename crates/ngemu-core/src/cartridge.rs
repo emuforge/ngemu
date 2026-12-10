@@ -286,6 +286,20 @@ impl Cartridge {
         self.read_p_bank_byte_wrap(raw)
     }
 
+    /// Read a big-endian long from the fixed 1 MiB P-ROM region (`$000000..$0FFFFF`).
+    #[inline(always)]
+    pub fn read_p_fixed_long(&self, addr: u32) -> u32 {
+        let o = addr as usize;
+        if o + 3 < 0x10_0000
+            && let Some(quad) = self.p_rom.get(o..o + 4)
+        {
+            return u32::from_be_bytes([quad[0], quad[1], quad[2], quad[3]]);
+        }
+        let hi = self.read_p_fixed_word(addr);
+        let lo = self.read_p_fixed_word(addr.wrapping_add(2));
+        (u32::from(hi) << 16) | u32::from(lo)
+    }
+
     /// Read a big-endian word from the banked 1 MiB P-ROM window (`$200000..$2FFFFF`).
     #[inline(always)]
     pub fn read_p_bank_word(&self, bank_offset: usize, offset_in_bank: u32) -> u16 {
@@ -294,6 +308,21 @@ impl Cartridge {
             return u16::from_be_bytes([pair[0], pair[1]]);
         }
         self.read_p_bank_word_wrap(raw)
+    }
+
+    /// Read a big-endian long from the banked 1 MiB P-ROM window (`$200000..$2FFFFF`).
+    #[inline(always)]
+    pub fn read_p_bank_long(&self, bank_offset: usize, offset_in_bank: u32) -> u32 {
+        let off = offset_in_bank as usize & 0xF_FFFF;
+        let raw = bank_offset + off;
+        if off + 3 < 0x10_0000
+            && let Some(quad) = self.p_rom.get(raw..raw + 4)
+        {
+            return u32::from_be_bytes([quad[0], quad[1], quad[2], quad[3]]);
+        }
+        let hi = self.read_p_bank_word(bank_offset, offset_in_bank);
+        let lo = self.read_p_bank_word(bank_offset, offset_in_bank.wrapping_add(2));
+        (u32::from(hi) << 16) | u32::from(lo)
     }
 }
 

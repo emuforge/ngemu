@@ -89,6 +89,8 @@ pub struct Ym2610 {
     fm_tables: std::sync::Arc<FmTables>,
     /// Precomputed ADPCM-A attenuation lookup table.
     adpcm_a_vol: [i32; 128],
+    /// Bitmask of currently playing ADPCM-A channels (bits 0..5).
+    adpcm_a_active: u8,
 }
 
 impl Default for Ym2610 {
@@ -130,6 +132,7 @@ impl Ym2610 {
             adpcm_b: AdpcmBChannel::new(),
             fm_tables: std::sync::Arc::new(FmTables::build()),
             adpcm_a_vol: build_adpcm_a_vol_lut(),
+            adpcm_a_active: 0,
         }
     }
 
@@ -158,6 +161,7 @@ impl Ym2610 {
         self.eg_clock = 0;
         self.adpcm_a_div = 0;
         self.adpcm_a_tl = 63;
+        self.adpcm_a_active = 0;
         self.fm = std::array::from_fn(|_| FmChannel::new());
         self.adpcm_a = std::array::from_fn(|_| AdpcmAChannel::new());
         self.adpcm_b = AdpcmBChannel::new();
@@ -286,8 +290,10 @@ impl Ym2610 {
                     if val & (1 << ch) != 0 {
                         if key_off {
                             slot.key_off();
+                            self.adpcm_a_active &= !(1 << ch);
                         } else {
                             slot.key_on();
+                            self.adpcm_a_active |= 1 << ch;
                         }
                     }
                 }
@@ -555,28 +561,46 @@ impl Ym2610 {
         } else {
             false
         };
-        if emit {
-            let master_att = usize::from(63 - (self.adpcm_a_tl & 63));
-            for (i, ch) in self.adpcm_a.iter_mut().enumerate() {
-                if tick_a && ch.step(v_rom_a) {
-                    self.status1 |= 1 << i;
-                }
-                if ch.playing {
-                    let ch_att = usize::from(31 - (ch.level & 31));
-                    let gain = self.adpcm_a_vol[(master_att + ch_att).min(127)];
-                    let out = (ch.sample * gain) >> 8;
-                    if ch.pan_l {
-                        left += out;
+        if self.adpcm_a_active != 0 {
+            if emit {
+                let master_att = usize::from(63 - (self.adpcm_a_tl & 63));
+                let mut mask = self.adpcm_a_active;
+                while mask != 0 {
+                    let i = mask.trailing_zeros() as usize;
+                    mask &= mask - 1;
+                    let ch = &mut self.adpcm_a[i];
+                    if tick_a {
+                        if ch.step(v_rom_a) {
+                            self.status1 |= 1 << i;
+                        }
+                        if !ch.playing && ch.sample == 0 {
+                            self.adpcm_a_active &= !(1 << i);
+                        }
                     }
-                    if ch.pan_r {
-                        right += out;
+                    if ch.playing {
+                        let ch_att = usize::from(31 - (ch.level & 31));
+                        let gain = self.adpcm_a_vol[(master_att + ch_att).min(127)];
+                        let out = (ch.sample * gain) >> 8;
+                        if ch.pan_l {
+                            left += out;
+                        }
+                        if ch.pan_r {
+                            right += out;
+                        }
                     }
                 }
-            }
-        } else if tick_a {
-            for (i, ch) in self.adpcm_a.iter_mut().enumerate() {
-                if ch.step(v_rom_a) {
-                    self.status1 |= 1 << i;
+            } else if tick_a {
+                let mut mask = self.adpcm_a_active;
+                while mask != 0 {
+                    let i = mask.trailing_zeros() as usize;
+                    mask &= mask - 1;
+                    let ch = &mut self.adpcm_a[i];
+                    if ch.step(v_rom_a) {
+                        self.status1 |= 1 << i;
+                    }
+                    if !ch.playing && ch.sample == 0 {
+                        self.adpcm_a_active &= !(1 << i);
+                    }
                 }
             }
         }

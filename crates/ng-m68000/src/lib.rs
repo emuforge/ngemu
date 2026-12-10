@@ -94,6 +94,29 @@ pub trait Bus {
     /// Write a big-endian 16-bit word to an even 24-bit address at CPU cycle `at`.
     fn write_word(&mut self, addr: u32, val: u16, at: u64);
 
+    /// Read a big-endian 32-bit long from an even 24-bit address (default: two `read_word`s).
+    #[inline(always)]
+    fn read_long(&mut self, addr: u32, at: u64) -> u32 {
+        let hi = self.read_word(addr, at);
+        let lo = self.read_word(addr.wrapping_add(2), at);
+        (u32::from(hi) << 16) | u32::from(lo)
+    }
+
+    /// Fetch a big-endian 32-bit extension long at `PC` (default: two `fetch_word`s).
+    #[inline(always)]
+    fn fetch_long(&mut self, addr: u32, at: u64) -> u32 {
+        let hi = self.fetch_word(addr, at);
+        let lo = self.fetch_word(addr.wrapping_add(2), at);
+        (u32::from(hi) << 16) | u32::from(lo)
+    }
+
+    /// Write a big-endian 32-bit long to an even 24-bit address (default: two `write_word`s).
+    #[inline(always)]
+    fn write_long(&mut self, addr: u32, val: u32, at: u64) {
+        self.write_word(addr, (val >> 16) as u16, at);
+        self.write_word(addr.wrapping_add(2), val as u16, at);
+    }
+
     /// Current interrupt priority level driven on IPL2..IPL0 (`0..=7`).
     fn ipl(&mut self, _at: u64) -> u8 {
         0
@@ -127,6 +150,23 @@ pub trait Bus {
     #[inline(always)]
     fn write_may_affect_ipl(&self, _addr: u32) -> bool {
         true
+    }
+
+    /// True if reads from 24-bit `addr` are side-effect-free and cannot change
+    /// value without a CPU write or an interrupt/scanline event (plain ROM/RAM).
+    /// Returning `true` lets [`Cpu::run_while`] fast-forward provably invariant
+    /// read-only wait loops in O(1) while preserving exact cycle counts and state.
+    #[inline(always)]
+    fn read_is_pure(&self, _addr: u32) -> bool {
+        false
+    }
+
+    /// True if writing `val` to 24-bit `addr` is already a no-op with respect to
+    /// all observable machine state (e.g. re-kicking an already-reset watchdog
+    /// within the same scanline), so an otherwise invariant wait loop remains pure.
+    #[inline(always)]
+    fn write_byte_is_nop(&self, _addr: u32, _val: u8) -> bool {
+        false
     }
 }
 
@@ -204,6 +244,8 @@ pub struct Cpu {
     next_irq_check: u64,
     /// Current instruction word (used for address-error stack frames).
     current_ir: u16,
+    /// Transient flag set by writes, impure reads, or exceptions inside `run_while`.
+    loop_dirty: bool,
 }
 
 impl Default for Cpu {
@@ -229,6 +271,7 @@ impl Cpu {
             cycles: 0,
             next_irq_check: 0,
             current_ir: 0,
+            loop_dirty: true,
         }
     }
 
@@ -348,35 +391,57 @@ impl Cpu {
         until: u64,
         keep_running: F,
     ) {
+        let mut watch_pc: u32 = u32::MAX;
+        let mut snap_cycles: u64 = 0;
+        let mut snap_d = [0u32; 8];
+        let mut snap_a = [0u32; 7];
+        let mut snap_sr: u16 = 0;
+        let mut snap_ssp: u32 = 0;
+        let mut snap_usp: u32 = 0;
+        self.loop_dirty = true;
+
         while self.cycles < until && keep_running(self) {
             if self.cycles >= self.next_irq_check && self.check_interrupt(bus) {
+                watch_pc = u32::MAX;
+                self.loop_dirty = true;
                 continue;
             }
             if self.stopped {
-                self.cycles = self.cycles.wrapping_add(4);
+                let limit = until.min(self.next_irq_check);
+                if limit > self.cycles {
+                    let steps = (limit - self.cycles).div_ceil(4);
+                    self.cycles = self.cycles.wrapping_add(steps * 4);
+                } else {
+                    self.cycles = self.cycles.wrapping_add(4);
+                }
                 continue;
             }
             let trace_before = (self.sr & SR_T) != 0;
-            if self.pc & 1 != 0 {
+            let prev_pc = self.pc;
+            if prev_pc & 1 != 0 {
                 self.take_address_error(
                     bus,
                     AddressError {
-                        addr: self.pc,
+                        addr: prev_pc,
                         write: false,
                         program: true,
                         ir: self.current_ir,
                     },
                 );
+                watch_pc = u32::MAX;
                 continue;
             }
-            let a = self.pc & 0x00FF_FFFE;
+            let a = prev_pc & 0x00FF_FFFE;
+            if !bus.read_is_pure(a) {
+                self.loop_dirty = true;
+            }
             let wait = bus.wait_cycles(a, self.cycles);
             if wait != 0 {
                 self.cycles = self.cycles.wrapping_add(wait);
             }
             let op = bus.fetch_word(a, self.cycles);
             self.current_ir = op;
-            self.pc = self.pc.wrapping_add(2);
+            self.pc = prev_pc.wrapping_add(2);
             let took_exception = match self.execute_opcode(bus, op) {
                 Ok(exc) => exc,
                 Err(err) => {
@@ -386,6 +451,44 @@ impl Cpu {
             };
             if trace_before && !took_exception {
                 self.take_exception(bus, vector::TRACE, 34);
+                watch_pc = u32::MAX;
+                continue;
+            }
+            if self.pc <= prev_pc {
+                if !took_exception
+                    && !trace_before
+                    && !self.stopped
+                    && prev_pc - self.pc <= 64
+                    && (self.pc & 1) == 0
+                {
+                    if self.pc == watch_pc
+                        && !self.loop_dirty
+                        && self.d == snap_d
+                        && self.a == snap_a
+                        && self.sr == snap_sr
+                        && self.ssp == snap_ssp
+                        && self.usp == snap_usp
+                    {
+                        let loop_cycles = self.cycles.saturating_sub(snap_cycles);
+                        let limit = until.min(self.next_irq_check);
+                        if loop_cycles > 0 && self.cycles < limit {
+                            let skips = (limit - self.cycles) / loop_cycles;
+                            self.cycles = self.cycles.wrapping_add(skips * loop_cycles);
+                        }
+                        watch_pc = u32::MAX;
+                    } else {
+                        watch_pc = self.pc;
+                        snap_cycles = self.cycles;
+                        snap_d = self.d;
+                        snap_a = self.a;
+                        snap_sr = self.sr;
+                        snap_ssp = self.ssp;
+                        snap_usp = self.usp;
+                        self.loop_dirty = false;
+                    }
+                } else {
+                    watch_pc = u32::MAX;
+                }
             }
         }
     }
@@ -511,6 +614,9 @@ impl Cpu {
     #[inline(always)]
     pub(crate) fn read_byte<B: Bus>(&mut self, bus: &mut B, addr: u32) -> u8 {
         let a = addr & 0x00FF_FFFF;
+        if !bus.read_is_pure(a) {
+            self.loop_dirty = true;
+        }
         let wait = bus.wait_cycles(a, self.cycles);
         if wait != 0 {
             self.cycles = self.cycles.wrapping_add(wait);
@@ -522,6 +628,9 @@ impl Cpu {
     #[inline(always)]
     pub(crate) fn bus_read_word_raw<B: Bus>(&mut self, bus: &mut B, addr: u32) -> u16 {
         let a = addr & 0x00FF_FFFF;
+        if !bus.read_is_pure(a) {
+            self.loop_dirty = true;
+        }
         let wait = bus.wait_cycles(a, self.cycles);
         if wait != 0 {
             self.cycles = self.cycles.wrapping_add(wait);
@@ -532,9 +641,16 @@ impl Cpu {
     /// Read a big-endian long on the 24-bit bus without alignment check.
     #[inline(always)]
     pub(crate) fn bus_read_long_raw<B: Bus>(&mut self, bus: &mut B, addr: u32) -> u32 {
-        let hi = self.bus_read_word_raw(bus, addr);
-        let lo = self.bus_read_word_raw(bus, addr.wrapping_add(2));
-        (u32::from(hi) << 16) | u32::from(lo)
+        let a = addr & 0x00FF_FFFF;
+        let a2 = addr.wrapping_add(2) & 0x00FF_FFFF;
+        if !bus.read_is_pure(a) || !bus.read_is_pure(a2) {
+            self.loop_dirty = true;
+        }
+        let wait = bus.wait_cycles(a, self.cycles) + bus.wait_cycles(a2, self.cycles);
+        if wait != 0 {
+            self.cycles = self.cycles.wrapping_add(wait);
+        }
+        bus.read_long(a, self.cycles)
     }
 
     /// Read a big-endian word, raising Address Error on odd addresses.
@@ -567,6 +683,9 @@ impl Cpu {
     #[inline(always)]
     pub(crate) fn write_byte<B: Bus>(&mut self, bus: &mut B, addr: u32, val: u8) {
         let a = addr & 0x00FF_FFFF;
+        if !bus.write_byte_is_nop(a, val) {
+            self.loop_dirty = true;
+        }
         let wait = bus.wait_cycles(a, self.cycles);
         if wait != 0 {
             self.cycles = self.cycles.wrapping_add(wait);
@@ -580,6 +699,7 @@ impl Cpu {
     /// Write a big-endian word on the 24-bit bus without alignment check.
     #[inline(always)]
     pub(crate) fn bus_write_word_raw<B: Bus>(&mut self, bus: &mut B, addr: u32, val: u16) {
+        self.loop_dirty = true;
         let a = addr & 0x00FF_FFFF;
         let wait = bus.wait_cycles(a, self.cycles);
         if wait != 0 {
@@ -617,8 +737,17 @@ impl Cpu {
         if addr & 1 != 0 {
             return Err(AddressError { addr, write: true, program: false, ir: self.current_ir });
         }
-        self.bus_write_word_raw(bus, addr, (val >> 16) as u16);
-        self.bus_write_word_raw(bus, addr.wrapping_add(2), val as u16);
+        self.loop_dirty = true;
+        let a = addr & 0x00FF_FFFF;
+        let a2 = addr.wrapping_add(2) & 0x00FF_FFFF;
+        let wait = bus.wait_cycles(a, self.cycles) + bus.wait_cycles(a2, self.cycles);
+        if wait != 0 {
+            self.cycles = self.cycles.wrapping_add(wait);
+        }
+        bus.write_long(a, val, self.cycles);
+        if bus.write_may_affect_ipl(a) || bus.write_may_affect_ipl(a2) {
+            self.next_irq_check = self.cycles;
+        }
         Ok(())
     }
 
@@ -634,6 +763,9 @@ impl Cpu {
             });
         }
         let a = self.pc & 0x00FF_FFFE;
+        if !bus.read_is_pure(a) {
+            self.loop_dirty = true;
+        }
         let w = bus.fetch_word(a, self.cycles);
         // Extension-word fetch cycles are already included in each instruction's
         // MC68000 Table 8-1..8-14 base/EA timing; only external bus wait states
@@ -649,9 +781,26 @@ impl Cpu {
     /// Fetch a 32-bit extension long at `PC` and advance `PC` by 4.
     #[inline(always)]
     pub(crate) fn fetch_long<B: Bus>(&mut self, bus: &mut B) -> Result<u32, AddressError> {
-        let hi = self.fetch_word(bus)?;
-        let lo = self.fetch_word(bus)?;
-        Ok((u32::from(hi) << 16) | u32::from(lo))
+        if self.pc & 1 != 0 {
+            return Err(AddressError {
+                addr: self.pc,
+                write: false,
+                program: true,
+                ir: self.current_ir,
+            });
+        }
+        let a = self.pc & 0x00FF_FFFE;
+        let a2 = self.pc.wrapping_add(2) & 0x00FF_FFFE;
+        if !bus.read_is_pure(a) || !bus.read_is_pure(a2) {
+            self.loop_dirty = true;
+        }
+        let v = bus.fetch_long(a, self.cycles);
+        let wait = bus.wait_cycles(a, self.cycles) + bus.wait_cycles(a2, self.cycles);
+        if wait != 0 {
+            self.cycles = self.cycles.wrapping_add(wait);
+        }
+        self.pc = self.pc.wrapping_add(4);
+        Ok(v)
     }
 
     /// Push a 32-bit long onto the active stack (`A7`).

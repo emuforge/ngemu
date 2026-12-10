@@ -40,6 +40,8 @@ pub struct CdHardware {
     pub prg_ram: Vec<u8>,
     /// 4 MiB Sprite Tile DRAM.
     pub spr_ram: Vec<u8>,
+    /// Pre-packed 4bpp sprite tile cache mirroring `spr_ram` (32 `u32` per 16x16 tile).
+    pub spr_tiles_packed: Vec<u32>,
     /// 1 MiB ADPCM-A PCM DRAM.
     pub pcm_ram: Vec<u8>,
     /// 128 KiB Fix Tile DRAM.
@@ -126,6 +128,7 @@ impl CdHardware {
             title_id,
             prg_ram: vec![0u8; PRG_RAM_SIZE],
             spr_ram: vec![0u8; SPR_RAM_SIZE],
+            spr_tiles_packed: vec![0u32; SPR_RAM_SIZE / 4],
             pcm_ram: vec![0u8; PCM_RAM_SIZE],
             fix_ram: vec![0u8; FIX_RAM_SIZE],
             fix_ram_nonempty: false,
@@ -163,6 +166,7 @@ impl CdHardware {
     pub fn reset(&mut self) {
         self.prg_ram.fill(0);
         self.spr_ram.fill(0);
+        self.spr_tiles_packed.fill(0);
         self.pcm_ram.fill(0);
         self.fix_ram.fill(0);
         self.fix_ram_nonempty = false;
@@ -214,7 +218,11 @@ impl CdHardware {
     pub fn write_upload_byte(&mut self, off: u32, val: u8) {
         let o = (off as usize) & 0xF_FFFF;
         match self.upload_zone {
-            0 => self.spr_ram[(usize::from(self.spr_bank & 3) * 0x10_0000 + o) ^ 1] = val,
+            0 => {
+                let idx = (usize::from(self.spr_bank & 3) * 0x10_0000 + o) ^ 1;
+                self.spr_ram[idx] = val;
+                ng_video::pack_sprite_row_at(&self.spr_ram, &mut self.spr_tiles_packed, idx);
+            }
             1 => {
                 if o & 1 != 0 {
                     self.pcm_ram
@@ -332,6 +340,12 @@ impl CdHardware {
     pub fn write_spr_bytes(&mut self, bank: u8, offset: u32, data: &[u8]) {
         let base = usize::from(bank & 3) * 0x10_0000 + offset as usize;
         write_spr_swapped(&mut self.spr_ram, base, data);
+        ng_video::pack_sprite_tile_range(
+            &self.spr_ram,
+            &mut self.spr_tiles_packed,
+            base,
+            data.len(),
+        );
     }
 
     /// Apply a Neo Geo CD `.PAT` sound sample table patch to Z80 RAM.
@@ -585,6 +599,12 @@ impl Stateful for CdHardware {
                 self.cdda_sector_off = (off as usize).min(SECTOR - 4);
                 self.cdda_buf_valid = false;
                 self.fix_ram_nonempty = self.fix_ram.iter().any(|&b| b != 0);
+                ng_video::pack_sprite_tile_range(
+                    &self.spr_ram,
+                    &mut self.spr_tiles_packed,
+                    0,
+                    self.spr_ram.len(),
+                );
             }
         });
     }

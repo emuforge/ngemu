@@ -91,23 +91,57 @@ const BITPLANE_EXPAND: [u32; 256] = {
 pub fn pack_sprite_tiles(planar: &[u8]) -> Vec<u32> {
     let total_tiles = planar.len() / 128;
     let mut out = vec![0u32; total_tiles * 32];
-    for t in 0..total_tiles {
+    pack_sprite_tile_range(planar, &mut out, 0, total_tiles * 128);
+    out
+}
+
+/// Update packed 4bpp sprite tile words in `packed` for every 128-byte tile
+/// touched by planar byte range `[byte_start..byte_start + byte_len)`.
+pub fn pack_sprite_tile_range(
+    planar: &[u8],
+    packed: &mut [u32],
+    byte_start: usize,
+    byte_len: usize,
+) {
+    if byte_len == 0 {
+        return;
+    }
+    let max_tiles = (planar.len() / 128).min(packed.len() / 32);
+    let first_tile = (byte_start / 128).min(max_tiles);
+    let last_tile = byte_start.saturating_add(byte_len).div_ceil(128).min(max_tiles);
+    for t in first_tile..last_tile {
         let src_base = t * 128;
         let dst_base = t * 32;
         for row in 0..16 {
             let lo = src_base + 64 + row * 4;
             let ro = src_base + row * 4;
-            out[dst_base + row * 2] = BITPLANE_EXPAND[usize::from(planar[lo])]
+            packed[dst_base + row * 2] = BITPLANE_EXPAND[usize::from(planar[lo])]
                 | (BITPLANE_EXPAND[usize::from(planar[lo + 1])] << 1)
                 | (BITPLANE_EXPAND[usize::from(planar[lo + 2])] << 2)
                 | (BITPLANE_EXPAND[usize::from(planar[lo + 3])] << 3);
-            out[dst_base + row * 2 + 1] = BITPLANE_EXPAND[usize::from(planar[ro])]
+            packed[dst_base + row * 2 + 1] = BITPLANE_EXPAND[usize::from(planar[ro])]
                 | (BITPLANE_EXPAND[usize::from(planar[ro + 1])] << 1)
                 | (BITPLANE_EXPAND[usize::from(planar[ro + 2])] << 2)
                 | (BITPLANE_EXPAND[usize::from(planar[ro + 3])] << 3);
         }
     }
-    out
+}
+
+/// Update a single packed 8-pixel half-row after a byte write at planar offset `byte_off`.
+#[inline(always)]
+pub fn pack_sprite_row_at(planar: &[u8], packed: &mut [u32], byte_off: usize) {
+    let tile = byte_off >> 7;
+    let in_tile = byte_off & 0x7F;
+    let is_left = in_tile >= 64;
+    let row = (in_tile & 63) >> 2;
+    let dst_idx = tile * 32 + row * 2 + usize::from(!is_left);
+    let base = byte_off & !3;
+    if dst_idx < packed.len() && base + 3 < planar.len() {
+        packed[dst_idx] = BITPLANE_EXPAND[usize::from(planar[base])]
+            | (BITPLANE_EXPAND[usize::from(planar[base + 1])] << 1)
+            | (BITPLANE_EXPAND[usize::from(planar[base + 2])] << 2)
+            | (BITPLANE_EXPAND[usize::from(planar[base + 3])] << 3);
+    }
 }
 
 /// Read-only source of 16×16 sprite tile rows (either planar bytes or pre-packed `u32` pairs).
@@ -1100,36 +1134,43 @@ fn render_fix_on_line(
     let tile_y = (y >> 3) + 2;
     let py = y & 7;
 
+    let no_mod = total_tiles >= 4096;
     // Column-pair byte offsets in a 32-byte Neo Geo fix tile:
     // bytes 16..24 = cols 0..1, 24..32 = cols 2..3, 0..8 = cols 4..5, 8..16 = cols 6..7.
     for tile_x in 0..40usize {
         // Fix map at $7000 is stored column-major: 40 columns × 32 rows.
         let entry = vram_low[0x7000 + tile_x * 32 + tile_y];
         let mut tile_num = usize::from(entry & 0x0FFF);
-        if tile_num >= total_tiles {
+        if !no_mod && tile_num >= total_tiles {
             tile_num %= total_tiles;
         }
         let base = tile_num * 32 + py;
-        let bytes = [s_tiles[base + 16], s_tiles[base + 24], s_tiles[base], s_tiles[base + 8]];
-        if (bytes[0] | bytes[1] | bytes[2] | bytes[3]) == 0 {
+        let b0 = s_tiles[base + 16];
+        let b1 = s_tiles[base + 24];
+        let b2 = s_tiles[base];
+        let b3 = s_tiles[base + 8];
+        if (b0 | b1 | b2 | b3) == 0 {
             continue;
         }
         let palette_base = usize::from(entry >> 12) * 16;
         let pal_slice = &pal_rgba[palette_base..palette_base + 16];
         let dst = &mut row_px[tile_x * 8..tile_x * 8 + 8];
-        for (pair, &byte) in bytes.iter().enumerate() {
-            if byte == 0 {
-                continue;
-            }
-            let left = usize::from(byte & 0x0F);
-            let right = usize::from(byte >> 4);
-            if left != 0 {
-                dst[pair * 2] = pal_slice[left];
-            }
-            if right != 0 {
-                dst[pair * 2 + 1] = pal_slice[right];
-            }
-        }
+        let l0 = usize::from(b0 & 0x0F);
+        let r0 = usize::from(b0 >> 4);
+        let l1 = usize::from(b1 & 0x0F);
+        let r1 = usize::from(b1 >> 4);
+        let l2 = usize::from(b2 & 0x0F);
+        let r2 = usize::from(b2 >> 4);
+        let l3 = usize::from(b3 & 0x0F);
+        let r3 = usize::from(b3 >> 4);
+        dst[0] = if l0 != 0 { pal_slice[l0] } else { dst[0] };
+        dst[1] = if r0 != 0 { pal_slice[r0] } else { dst[1] };
+        dst[2] = if l1 != 0 { pal_slice[l1] } else { dst[2] };
+        dst[3] = if r1 != 0 { pal_slice[r1] } else { dst[3] };
+        dst[4] = if l2 != 0 { pal_slice[l2] } else { dst[4] };
+        dst[5] = if r2 != 0 { pal_slice[r2] } else { dst[5] };
+        dst[6] = if l3 != 0 { pal_slice[l3] } else { dst[6] };
+        dst[7] = if r3 != 0 { pal_slice[r3] } else { dst[7] };
     }
 }
 
@@ -1210,5 +1251,23 @@ mod tests {
         assert_eq!(restored.vram_mod, 32);
         assert_eq!(restored.scanline, 120);
         assert_eq!(restored.timer_counter, 0x0000_0400);
+    }
+
+    #[test]
+    fn incremental_sprite_packing_matches_full_pack_sprite_tiles() {
+        let mut planar = vec![0u8; 256];
+        for (i, b) in planar.iter_mut().enumerate() {
+            *b = ((i * 73 + 19) & 0xFF) as u8;
+        }
+        let full = pack_sprite_tiles(&planar);
+
+        let mut ranged = vec![0u32; 64];
+        pack_sprite_tile_range(&planar, &mut ranged, 10, 140);
+        assert_eq!(ranged, full);
+
+        // Mutate a single planar byte and verify pack_sprite_row_at matches full repack.
+        planar[128 + 64 + 13] ^= 0xA5;
+        pack_sprite_row_at(&planar, &mut ranged, 128 + 64 + 13);
+        assert_eq!(ranged, pack_sprite_tiles(&planar));
     }
 }

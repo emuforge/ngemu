@@ -103,6 +103,75 @@ no alternate fast paths or build flags that alter output).
   batched to the next emitted sample (or scanline end).
 - **Removed modulo divisions in ADPCM-A and ADPCM-B ROM reads.**
 
+## Round 2 optimization
+
+- **CPU:** AMD Ryzen 9 5950X (Linux x86_64)
+- **Round 2 baseline commit:** `5592c3b` (`ngemu-dev --release` built after MVS/CD BIOS and loader fixes)
+- **Workload:** 1,800 frames per game (`--seed 42`, deterministic active input),
+  5 alternating rounds via `builds.py times --rounds 5`
+- **Correctness check:** 900 frames per game via `builds.py compare --headless`
+  and `builds.py reload` across 10 titles (8 MVS + 2 Neo Geo CD: *Windjammers*,
+  *Metal Slug*, *The King of Fighters '98*, *The King of Fighters 2003*, *Samurai
+  Shodown II*, *Real Bout Fatal Fury 2*, *Samurai Shodown IV*, *Magical Drop 2*,
+  *Soccer Brawl* CD, *Art of Fighting* CD: `10/10 same`, `0 wrong` on reload)
+
+| Game | Hardware | Round 1 (`5592c3b`) (µs/frame) | Round 2 (µs/frame) | Ratio vs R1 | Cumulative vs `db858b8` | Throughput |
+|---|---|---:|---:|---:|---:|---:|
+| *Windjammers* | MVS cart | 512.8 | 413.5 | 0.806× | 0.387× | ~2,418 fps |
+| *Metal Slug* | MVS cart | 521.7 | 507.6 | 0.973× | 0.506× | ~1,970 fps |
+| *The King of Fighters '98* | MVS cart | 559.8 | 487.5 | 0.871× | 0.408× | ~2,051 fps |
+| *The King of Fighters 2003* | MVS NEO-PVC | 617.5 | 537.1 | 0.870× | 0.437× | ~1,862 fps |
+| *Samurai Shodown II* | MVS cart | 569.9 | 498.9 | 0.875× | 0.457× | ~2,004 fps |
+| *Soccer Brawl* | Neo Geo CD | 449.5 | 340.2 | 0.757× | 0.353× | ~2,939 fps |
+| **Geometric mean (6 games)** | | | | **0.856×** | **0.422×** | **2.37× total** |
+
+### Round 2 hardware counters (`perf stat`, 1,800 frames including load)
+
+| Game | Metric | Round 1 (`5592c3b`) | Round 2 | Change |
+|---|---|---:|---:|---:|
+| *The King of Fighters '98* | `instructions:u` | 18.24 B | 15.54 B | −14.8% |
+| *The King of Fighters '98* | `cycles:u` | 6.19 B | 5.54 B | −10.5% |
+| *Metal Slug* | `instructions:u` | 14.84 B | 13.98 B | −5.8% |
+| *Metal Slug* | `cycles:u` | 4.95 B | 4.80 B | −2.9% |
+
+### Round 2 changes kept (and what was dropped)
+
+- **Specialized cartridge 68000 / Z80 buses and 32-bit `read_long`/`fetch_long`/`write_long` (`ng-m68000`, `ngemu-core`):**
+  `M68kCartView` borrows a frame-scoped `Arc<Cartridge>` directly, removing
+  `Media` enum matching and `Arc` indirection on every 68000 fetch, read, and
+  write. Native 32-bit bus methods decode Work RAM, P-ROM, and CD PRG DRAM longs
+  in one check instead of two 16-bit accesses (falling back across 64 KiB /
+  1 MiB boundaries). `Z80CartView` caches the scanline's M-ROM / SM1 slice.
+- **Const-specialized `exec_move` and inlined `exec_bit_op` (`ng-m68000`):**
+  Specializes `MOVE.B`, `MOVE.W`, and `MOVE.L` on `const SZ: u8` so `Size`
+  constant-propagates through EA validation, resolution, memory access, and flag
+  updates.
+- **Provably invariant 68000 busy-wait loop and `STOP` fast-forward (`ng-m68000`, `ngemu-core`):**
+  Inside `Cpu::run_while`, when a short backward branch (`<= 64` bytes, Trace
+  off) completes a full pass with no side-effecting writes (allowing only
+  idempotent re-kicks of an already-reset watchdog at `$300001`), only pure
+  ROM/RAM reads (`$000080..$2FDFFF`), and identical `(d, a, sr, ssp, usp)`, the
+  remaining whole iterations before `min(until, next_irq_check)` are skipped in
+  O(1) (`cycles += skips * loop_cycles`). Verified cycle-for-cycle against
+  single-stepping across all loop remainders and mid-iteration IRQ boundaries
+  (`invariant_wait_loop_fast_forward_matches_single_step_exactly`).
+- **Pre-packed Neo Geo CD sprite tile cache (`ng-video`, `ngemu-core`):**
+  Mirrors CD `spr_ram` into `spr_tiles_packed` via `pack_sprite_tile_range` and
+  `pack_sprite_row_at` (rebuilt on savestate load), so Neo Geo CD uses the same
+  `step_scanline_packed` renderer as cartridges.
+- **Fix-layer power-of-two modulo skip (`ng-video`):** Skips `% total_tiles` in
+  `render_fix_on_line` when `total_tiles >= 4096`.
+- **YM2610 ADPCM-A active channel bitmask and FM table/EG split (`ng-ym2610`):**
+  Tracks playing (and post-EOS sample-clearing) ADPCM-A channels in a 6-bit
+  mask, separates `step_fm_eg` (1-in-3 samples) from per-sample phase updates,
+  skips Op2-Op4 synthesis when both L/R pans are muted, and folds the FM
+  exponential shift into a 3,328-entry `exp_full` lookup table with branchless
+  half-wave negation.
+- **Dropped:** Branchless conditional-move (`cmov`) blitting for partially
+  transparent sprite halves in `draw_sprite_row` regressed `step_scanline_packed`
+  by ~0.9% on *The King of Fighters '98* and *Windjammers* due to extra
+  read-modify-write traffic on mostly-transparent sprite edges, and was reverted.
+
 ## Standalone app verification
 
 Running the full desktop binary (`target/release/ngemu`) on *Metal Slug* under

@@ -5,6 +5,8 @@
 //! cartridge/CD memory buses, audio resampling, and `forge-state` savestates.
 
 use forge_disc::Disc;
+use std::sync::Arc;
+
 use forge_state::{StateIo, Stateful};
 use forge_z80::{Bus as Z80Bus, Cpu as Z80Cpu};
 use ng_bios::{build_cd_bios, build_mvs_aes_bios, build_sfix, build_sm1, cd_svc};
@@ -563,6 +565,10 @@ impl Console {
     pub fn step_frame_opts(&mut self, pads: [Pad; 2], render_video: bool, render_audio: bool) {
         let frame_end = self.begin_frame(pads);
         let custom_bios = self.custom_bios;
+        let cart_arc = match &self.media {
+            Media::Cart(c) => Some(Arc::clone(c)),
+            _ => None,
+        };
 
         while self.m68k.cycles() < frame_end {
             let line_end = self.next_line_cycle.min(frame_end);
@@ -583,6 +589,11 @@ impl Console {
                     }
                     let mut bus = M68kView { console: self };
                     cpu.step(&mut bus);
+                } else if let Some(ref cart) = cart_arc {
+                    let mut bus = M68kCartView { console: self, cart };
+                    cpu.run_while(&mut bus, line_end, |c| {
+                        custom_bios || !(0x00C0_0000..0x00C8_0000).contains(&c.pc)
+                    });
                 } else {
                     let mut bus = M68kView { console: self };
                     cpu.run_while(&mut bus, line_end, |c| {
@@ -603,18 +614,43 @@ impl Console {
     /// Advance LSPC2 by one scanline, run Z80 for 256 cycles, and synthesize YM2610 + CDDA audio.
     fn finish_scanline(&mut self, render_video: bool, render_audio: bool) {
         // 1. Run Z80 for one scanline (256 cycles at 4 MHz) if not held in reset.
-        let z80_running = match &self.media {
-            Media::Cd(cd) => !cd.z80_reset,
-            _ => true,
-        };
-        if z80_running {
-            let mut z80 = std::mem::take(&mut self.z80);
-            let target = z80.cycles() + Z80_CYCLES_PER_LINE;
-            {
-                let mut zbus = Z80View { console: self };
-                z80.run(&mut zbus, target);
+        match &self.media {
+            Media::Cd(cd) if cd.z80_reset => {}
+            Media::Cd(_) => {
+                let mut z80 = std::mem::take(&mut self.z80);
+                let target = z80.cycles() + Z80_CYCLES_PER_LINE;
+                {
+                    let mut zbus = Z80View { console: self };
+                    z80.run(&mut zbus, target);
+                }
+                self.z80 = z80;
             }
-            self.z80 = z80;
+            Media::Cart(cart) => {
+                let mut z80 = std::mem::take(&mut self.z80);
+                let target = z80.cycles() + Z80_CYCLES_PER_LINE;
+                let use_sm1 = self.lspc.use_bios_fix || cart.m_rom.is_empty();
+                let cart_arc = if use_sm1 { None } else { Some(Arc::clone(cart)) };
+                let sm1_arc = if use_sm1 { Some(Arc::clone(&self.sm1_rom)) } else { None };
+                let rom: &[u8] = if let Some(ref c) = cart_arc {
+                    &c.m_rom
+                } else {
+                    sm1_arc.as_deref().unwrap_or(&[])
+                };
+                {
+                    let mut zbus = Z80CartView { console: self, rom };
+                    z80.run(&mut zbus, target);
+                }
+                self.z80 = z80;
+            }
+            Media::None => {
+                let mut z80 = std::mem::take(&mut self.z80);
+                let target = z80.cycles() + Z80_CYCLES_PER_LINE;
+                {
+                    let mut zbus = Z80View { console: self };
+                    z80.run(&mut zbus, target);
+                }
+                self.z80 = z80;
+            }
         }
 
         // 2. Render LSPC2 scanline & advance scanline counter / VBlank / timer IRQs.
@@ -632,7 +668,7 @@ impl Console {
                 Media::Cd(cd) => {
                     let s_tiles: &[u8] =
                         if cd.fix_ram_nonempty { &cd.fix_ram } else { &self.sfix_rom };
-                    self.lspc.step_scanline(&cd.spr_ram, s_tiles);
+                    self.lspc.step_scanline_packed(&cd.spr_tiles_packed, s_tiles);
                 }
                 Media::None => {
                     self.lspc.step_scanline(&[], &self.sfix_rom);
@@ -1779,6 +1815,44 @@ impl M68kBus for M68kView<'_> {
     }
 
     #[inline(always)]
+    fn read_long(&mut self, addr: u32, at: u64) -> u32 {
+        let a = addr & 0x00FF_FFFE;
+        if (0x000080..0x1F_FFFD).contains(&a)
+            && let Media::Cd(cd) = &self.console.media
+        {
+            let o = a as usize;
+            return u32::from_be_bytes([
+                cd.prg_ram[o],
+                cd.prg_ram[o + 1],
+                cd.prg_ram[o + 2],
+                cd.prg_ram[o + 3],
+            ]);
+        }
+        let hi = self.read_word(addr, at);
+        let lo = self.read_word(addr.wrapping_add(2), at);
+        (u32::from(hi) << 16) | u32::from(lo)
+    }
+
+    #[inline(always)]
+    fn fetch_long(&mut self, addr: u32, at: u64) -> u32 {
+        let a = addr & 0x00FF_FFFE;
+        if (0x000080..0x1F_FFFD).contains(&a)
+            && let Media::Cd(cd) = &self.console.media
+        {
+            let o = a as usize;
+            return u32::from_be_bytes([
+                cd.prg_ram[o],
+                cd.prg_ram[o + 1],
+                cd.prg_ram[o + 2],
+                cd.prg_ram[o + 3],
+            ]);
+        }
+        let hi = self.fetch_word(addr, at);
+        let lo = self.fetch_word(addr.wrapping_add(2), at);
+        (u32::from(hi) << 16) | u32::from(lo)
+    }
+
+    #[inline(always)]
     fn write_byte(&mut self, addr: u32, val: u8, _at: u64) {
         let a = addr & 0x00FF_FFFF;
         if (0x100000..0x200000).contains(&a) {
@@ -1810,6 +1884,20 @@ impl M68kBus for M68kView<'_> {
             return;
         }
         self.write_word_slow(a, val, at);
+    }
+
+    #[inline(always)]
+    fn write_long(&mut self, addr: u32, val: u32, at: u64) {
+        let a = addr & 0x00FF_FFFE;
+        if (0x100000..0x1F_FFFD).contains(&a)
+            && let Media::Cd(cd) = &mut self.console.media
+        {
+            let o = a as usize;
+            cd.prg_ram[o..o + 4].copy_from_slice(&val.to_be_bytes());
+            return;
+        }
+        self.write_word(addr, (val >> 16) as u16, at);
+        self.write_word(addr.wrapping_add(2), val as u16, at);
     }
 
     #[inline(always)]
@@ -1877,6 +1965,277 @@ impl M68kBus for M68kView<'_> {
     #[inline(always)]
     fn write_may_affect_ipl(&self, addr: u32) -> bool {
         (0x3C_0000..0x40_0000).contains(&addr) || addr >= 0xFF_0000
+    }
+
+    #[inline(always)]
+    fn read_is_pure(&self, addr: u32) -> bool {
+        (0x000080..0x2FE000).contains(&addr)
+    }
+
+    #[inline(always)]
+    fn write_byte_is_nop(&self, addr: u32, _val: u8) -> bool {
+        (0x30_0000..=0x31_FFFF).contains(&addr)
+            && self.console.watchdog_frames == 0
+            && self.console.watchdog_armed
+    }
+}
+
+/// Specialized MC68000 bus adapter for cartridge (MVS / AES) execution.
+///
+/// Holds a direct `&Cartridge` reference borrowed from an `Arc::clone` taken once
+/// per frame, eliminating `Media` enum dispatch and `Arc` double-dereferencing on
+/// every 68000 fetch, read, and write, and handling 32-bit Work RAM / P-ROM longs
+/// in a single bus decode.
+struct M68kCartView<'a> {
+    console: &'a mut Console,
+    cart: &'a Cartridge,
+}
+
+impl M68kBus for M68kCartView<'_> {
+    #[inline(always)]
+    fn read_byte(&mut self, addr: u32, _at: u64) -> u8 {
+        let a = addr & 0x00FF_FFFF;
+        if (0x000080..0x2FE000).contains(&a) {
+            if a < 0x100000 {
+                return self.cart.read_p_fixed_byte(a);
+            }
+            if a < 0x200000 {
+                return self.console.work_ram[(a as usize) & 0xFFFF];
+            }
+            return self.cart.read_p_bank_byte(self.console.p_bank_offset, a & 0xF_FFFF);
+        }
+        M68kView { console: self.console }.read_byte_slow(a)
+    }
+
+    #[inline(always)]
+    fn read_word(&mut self, addr: u32, at: u64) -> u16 {
+        let a = addr & 0x00FF_FFFE;
+        if (0x000080..0x2FE000).contains(&a) {
+            if a < 0x100000 {
+                return self.cart.read_p_fixed_word(a);
+            }
+            if a < 0x200000 {
+                let o = (a as usize) & 0xFFFE;
+                return u16::from_be_bytes([
+                    self.console.work_ram[o],
+                    self.console.work_ram[o + 1],
+                ]);
+            }
+            return self.cart.read_p_bank_word(self.console.p_bank_offset, a & 0xF_FFFE);
+        }
+        M68kView { console: self.console }.read_word_slow(a, at)
+    }
+
+    #[inline(always)]
+    fn fetch_word(&mut self, addr: u32, at: u64) -> u16 {
+        let a = addr & 0x00FF_FFFE;
+        if (0x000080..0x2FE000).contains(&a) {
+            if a < 0x100000 {
+                return self.cart.read_p_fixed_word(a);
+            }
+            if a < 0x200000 {
+                let o = (a as usize) & 0xFFFE;
+                return u16::from_be_bytes([
+                    self.console.work_ram[o],
+                    self.console.work_ram[o + 1],
+                ]);
+            }
+            return self.cart.read_p_bank_word(self.console.p_bank_offset, a & 0xF_FFFE);
+        }
+        if (0xC00000..=0xCFFFFF).contains(&a) {
+            let off = a - 0xC00000;
+            let hi = self.console.read_bios_byte_raw(off);
+            let lo = self.console.read_bios_byte_raw(off.wrapping_add(1));
+            return u16::from_be_bytes([hi, lo]);
+        }
+        M68kView { console: self.console }.read_word_slow(a, at)
+    }
+
+    #[inline(always)]
+    fn read_long(&mut self, addr: u32, at: u64) -> u32 {
+        let a = addr & 0x00FF_FFFE;
+        if (0x000080..0x2FDFFD).contains(&a) {
+            if a < 0x0F_FFFD {
+                return self.cart.read_p_fixed_long(a);
+            }
+            if (0x100000..0x200000).contains(&a) && (a & 0xFFFF) <= 0xFFFC {
+                let o = (a as usize) & 0xFFFE;
+                let w = &self.console.work_ram[o..o + 4];
+                return u32::from_be_bytes([w[0], w[1], w[2], w[3]]);
+            }
+            if a >= 0x200000 {
+                return self.cart.read_p_bank_long(self.console.p_bank_offset, a & 0xF_FFFE);
+            }
+        }
+        let hi = self.read_word(addr, at);
+        let lo = self.read_word(addr.wrapping_add(2), at);
+        (u32::from(hi) << 16) | u32::from(lo)
+    }
+
+    #[inline(always)]
+    fn fetch_long(&mut self, addr: u32, at: u64) -> u32 {
+        let a = addr & 0x00FF_FFFE;
+        if (0x000080..0x2FDFFD).contains(&a) {
+            if a < 0x0F_FFFD {
+                return self.cart.read_p_fixed_long(a);
+            }
+            if a >= 0x200000 {
+                return self.cart.read_p_bank_long(self.console.p_bank_offset, a & 0xF_FFFE);
+            }
+        }
+        let hi = self.fetch_word(addr, at);
+        let lo = self.fetch_word(addr.wrapping_add(2), at);
+        (u32::from(hi) << 16) | u32::from(lo)
+    }
+
+    #[inline(always)]
+    fn write_byte(&mut self, addr: u32, val: u8, _at: u64) {
+        let a = addr & 0x00FF_FFFF;
+        if (0x100000..0x200000).contains(&a) {
+            self.console.work_ram[(a as usize) & 0xFFFF] = val;
+            return;
+        }
+        M68kView { console: self.console }.write_byte_slow(a, val);
+    }
+
+    #[inline(always)]
+    fn write_word(&mut self, addr: u32, val: u16, at: u64) {
+        let a = addr & 0x00FF_FFFE;
+        if (0x100000..0x200000).contains(&a) {
+            let o = (a as usize) & 0xFFFE;
+            let [hi, lo] = val.to_be_bytes();
+            self.console.work_ram[o] = hi;
+            self.console.work_ram[o + 1] = lo;
+            return;
+        }
+        M68kView { console: self.console }.write_word_slow(a, val, at);
+    }
+
+    #[inline(always)]
+    fn write_long(&mut self, addr: u32, val: u32, at: u64) {
+        let a = addr & 0x00FF_FFFE;
+        if (0x100000..0x200000).contains(&a) && (a & 0xFFFF) <= 0xFFFC {
+            let o = (a as usize) & 0xFFFE;
+            self.console.work_ram[o..o + 4].copy_from_slice(&val.to_be_bytes());
+            return;
+        }
+        self.write_word(addr, (val >> 16) as u16, at);
+        self.write_word(addr.wrapping_add(2), val as u16, at);
+    }
+
+    #[inline(always)]
+    fn ipl(&mut self, _at: u64) -> u8 {
+        if self.console.cold_boot_irq {
+            3
+        } else if self.console.lspc.timer_irq_pending {
+            2
+        } else if self.console.lspc.vblank_irq_pending {
+            1
+        } else {
+            0
+        }
+    }
+
+    #[inline(always)]
+    fn next_interrupt(&mut self, at: u64) -> u64 {
+        if self.ipl(at) != 0 { at } else { self.console.next_line_cycle }
+    }
+
+    #[inline(always)]
+    fn write_may_affect_ipl(&self, addr: u32) -> bool {
+        (0x3C_0000..0x40_0000).contains(&addr)
+    }
+
+    #[inline(always)]
+    fn read_is_pure(&self, addr: u32) -> bool {
+        (0x000080..0x2FE000).contains(&addr)
+    }
+
+    #[inline(always)]
+    fn write_byte_is_nop(&self, addr: u32, _val: u8) -> bool {
+        (0x30_0000..=0x31_FFFF).contains(&addr)
+            && self.console.watchdog_frames == 0
+            && self.console.watchdog_armed
+    }
+}
+
+/// Specialized Z80 bus adapter for cartridge (MVS / AES) execution with a
+/// pre-resolved M-ROM / SM1 slice for the scanline.
+struct Z80CartView<'a> {
+    console: &'a mut Console,
+    rom: &'a [u8],
+}
+
+impl Z80Bus for Z80CartView<'_> {
+    #[inline(always)]
+    fn fetch(&mut self, addr: u16, at: u64) -> u8 {
+        self.read(addr, at)
+    }
+
+    #[inline(always)]
+    fn read(&mut self, addr: u16, _at: u64) -> u8 {
+        if addr < 0x8000 {
+            let o = usize::from(addr);
+            let len = self.rom.len();
+            if o < len {
+                return self.rom[o];
+            }
+            return if len == 0 { 0xFF } else { self.rom[o % len] };
+        }
+        if addr >= 0xF800 {
+            return self.console.z80_ram[usize::from(addr - 0xF800)];
+        }
+        let len = self.rom.len();
+        if len == 0 {
+            return 0xFF;
+        }
+        let off = if addr < 0xC000 {
+            usize::from(self.console.z80_banks[3]) * 0x4000 + usize::from(addr & 0x3FFF)
+        } else if addr < 0xE000 {
+            usize::from(self.console.z80_banks[2]) * 0x2000 + usize::from(addr & 0x1FFF)
+        } else if addr < 0xF000 {
+            usize::from(self.console.z80_banks[1]) * 0x1000 + usize::from(addr & 0x0FFF)
+        } else {
+            usize::from(self.console.z80_banks[0]) * 0x0800 + usize::from(addr & 0x07FF)
+        };
+        self.rom[if off < len { off } else { off % len }]
+    }
+
+    #[inline(always)]
+    fn write(&mut self, addr: u16, value: u8, _at: u64) {
+        if addr >= 0xF800 {
+            self.console.z80_ram[usize::from(addr - 0xF800)] = value;
+        }
+    }
+
+    fn input(&mut self, port: u16, at: u64) -> u8 {
+        Z80View { console: self.console }.input(port, at)
+    }
+
+    fn output(&mut self, port: u16, value: u8, at: u64) -> u32 {
+        Z80View { console: self.console }.output(port, value, at)
+    }
+
+    fn int(&mut self, _at: u64) -> bool {
+        self.console.ym.irq()
+    }
+
+    #[inline(always)]
+    fn next_interrupt(&mut self, at: u64) -> u64 {
+        if self.console.ym.irq() { at } else { u64::MAX }
+    }
+
+    fn nmi(&mut self, _at: u64) -> bool {
+        if self.console.z80_nmi_pending {
+            self.console.z80_nmi_pending = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn next_nmi(&mut self, at: u64) -> u64 {
+        if self.console.z80_nmi_pending { at } else { u64::MAX }
     }
 }
 

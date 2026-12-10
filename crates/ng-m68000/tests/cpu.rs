@@ -449,3 +449,94 @@ fn extension_word_fetches_do_not_double_count_instruction_cycles() {
     assert_eq!(cpu.step(&mut bus), 20);
     assert_eq!(cpu.step(&mut bus), 10);
 }
+
+#[test]
+fn invariant_wait_loop_fast_forward_matches_single_step_exactly() {
+    struct PureBus {
+        ram: Vec<u8>,
+        irq_at: u64,
+        volatile_at: u64,
+        pure: bool,
+    }
+    impl Bus for PureBus {
+        fn read_byte(&mut self, addr: u32, at: u64) -> u8 {
+            if !self.pure && addr == 0x2000 && at >= self.volatile_at {
+                return 1;
+            }
+            self.ram[(addr as usize) & 0xFFFF]
+        }
+        fn read_word(&mut self, addr: u32, _at: u64) -> u16 {
+            let a = (addr as usize) & 0xFFFE;
+            u16::from_be_bytes([self.ram[a], self.ram[a + 1]])
+        }
+        fn write_byte(&mut self, addr: u32, val: u8, _at: u64) {
+            if addr != 0x30_0001 {
+                self.ram[(addr as usize) & 0xFFFF] = val;
+            }
+        }
+        fn write_word(&mut self, addr: u32, val: u16, _at: u64) {
+            let a = (addr as usize) & 0xFFFE;
+            let [hi, lo] = val.to_be_bytes();
+            self.ram[a] = hi;
+            self.ram[a + 1] = lo;
+        }
+        fn ipl(&mut self, at: u64) -> u8 {
+            if at >= self.irq_at { 1 } else { 0 }
+        }
+        fn next_interrupt(&mut self, at: u64) -> u64 {
+            if at >= self.irq_at { at } else { self.irq_at }
+        }
+        fn read_is_pure(&self, addr: u32) -> bool {
+            self.pure && addr < 0x1_0000
+        }
+        fn write_byte_is_nop(&self, addr: u32, _val: u8) -> bool {
+            addr == 0x30_0001
+        }
+    }
+
+    // Wait loop with idempotent watchdog kick:
+    //   0400: MOVE.B D0, ($300001).L  (13C0 0030 0001)
+    //   0406: TST.B  ($2000).W        (4A38 2000)
+    //   040A: BEQ.S  $0400            (67F4)
+    //   040C: MOVEQ  #1, D1           (7201)
+    let words: &[u16] = &[0x13C0, 0x0030, 0x0001, 0x4A38, 0x2000, 0x67F4, 0x7201];
+    let make_state = |irq_at: u64, volatile_at: u64, pure: bool| {
+        let mut bus = PureBus { ram: vec![0u8; 0x10000], irq_at, volatile_at, pure };
+        bus.ram[0..4].copy_from_slice(&0x0000_8000u32.to_be_bytes());
+        bus.ram[4..8].copy_from_slice(&0x0000_0400u32.to_be_bytes());
+        // Autovector level 1 -> $0800: MOVE.B #1, ($2000).W; RTE
+        bus.ram[0x64..0x68].copy_from_slice(&0x0000_0800u32.to_be_bytes());
+        let isr: &[u16] = &[0x11FC, 0x0001, 0x2000, 0x4E73];
+        for (i, &w) in words.iter().enumerate() {
+            bus.ram[0x400 + i * 2..0x402 + i * 2].copy_from_slice(&w.to_be_bytes());
+        }
+        for (i, &w) in isr.iter().enumerate() {
+            bus.ram[0x800 + i * 2..0x802 + i * 2].copy_from_slice(&w.to_be_bytes());
+        }
+        let mut cpu = Cpu::new();
+        cpu.reset(&mut bus);
+        cpu.set_sr(0x2000);
+        (cpu, bus)
+    };
+
+    // Test every remainder across a full loop period + mid-iteration IRQ firing.
+    for delta in 1..=90u64 {
+        let (mut fast_cpu, mut fast_bus) = make_state(132 + delta + 17, u64::MAX, true);
+        let (mut slow_cpu, mut slow_bus) = make_state(132 + delta + 17, u64::MAX, false);
+        let target = 132 + delta + 200;
+        fast_cpu.run(&mut fast_bus, target);
+        while slow_cpu.cycles() < target {
+            slow_cpu.step(&mut slow_bus);
+        }
+        assert_eq!(fast_cpu.cycles(), slow_cpu.cycles(), "cycle mismatch at delta={delta}");
+        assert_eq!(fast_cpu.pc, slow_cpu.pc, "pc mismatch at delta={delta}");
+        assert_eq!(fast_cpu.sr, slow_cpu.sr, "sr mismatch at delta={delta}");
+        assert_eq!(fast_cpu.d, slow_cpu.d, "d mismatch at delta={delta}");
+        assert_eq!(fast_cpu.a, slow_cpu.a, "a mismatch at delta={delta}");
+    }
+
+    // Volatile read (`pure = false`) must never skip and must observe the write at `volatile_at`.
+    let (mut vcpu, mut vbus) = make_state(u64::MAX, 300, false);
+    vcpu.run(&mut vbus, 500);
+    assert_eq!(vcpu.d[1], 1, "volatile wait loop must exit once read changes");
+}
