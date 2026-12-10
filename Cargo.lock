@@ -8,10 +8,33 @@ version = "0.1.0"
 source = "git+https://github.com/emuforge/forge?rev=9acc346ac0fef225291496e480fd5d2757222bb9#9acc346ac0fef225291496e480fd5d2757222bb9"
 
 [[package]]
+name = "forge-ym2149"
+version = "0.1.0"
+source = "git+https://github.com/emuforge/forge?rev=9acc346ac0fef225291496e480fd5d2757222bb9#9acc346ac0fef225291496e480fd5d2757222bb9"
+dependencies = [
+ "forge-state",
+]
+
+[[package]]
 name = "ng-m68000"
 version = "0.1.0"
 dependencies = [
  "forge-state",
+]
+
+[[package]]
+name = "ng-video"
+version = "0.1.0"
+dependencies = [
+ "forge-state",
+]
+
+[[package]]
+name = "ng-ym2610"
+version = "0.1.0"
+dependencies = [
+ "forge-state",
+ "forge-ym2149",
 ]
 
 [[package]]

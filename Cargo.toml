@@ -18,6 +18,7 @@ publish = false
 [workspace.dependencies]
 # Shared crates from emuforge/forge, pinned to a commit.
 forge-state = { git = "https://github.com/emuforge/forge", rev = "9acc346ac0fef225291496e480fd5d2757222bb9" }
+forge-ym2149 = { git = "https://github.com/emuforge/forge", rev = "9acc346ac0fef225291496e480fd5d2757222bb9" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

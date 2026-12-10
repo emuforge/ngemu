@@ -1,0 +1,16 @@
+[package]
+name = "ng-ym2610"
+description = "Yamaha YM2610 (OPNB) audio synthesizer for SNK Neo Geo: 4 FM, 3 SSG, 6 ADPCM-A, and 1 ADPCM-B channels."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+forge-state.workspace = true
+forge-ym2149.workspace = true

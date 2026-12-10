@@ -1,0 +1,15 @@
+[package]
+name = "ng-video"
+description = "SNK Neo Geo LSPC / LSPC2 video processor, palette RAM, and generated L0 shrink table."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+forge-state.workspace = true
