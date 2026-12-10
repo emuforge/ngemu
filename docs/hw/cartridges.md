@@ -19,6 +19,10 @@ implemented in `crates/ngemu-core/src/cartridge.rs`.
     128-byte 16×16 sprite tiles (`[bp0, bp1, bp2, bp3]` per 8-pixel row), and
     normalizes 4 MiB (32 Mbit) C-ROM mask dumps wired with `NEO-273` inverted
     `!C_A20` (pin 47) where tile `$0000` sits in the upper 2 MiB half.
+  - Separates early pre-`NEO-PCM` split-bus V-ROM sets (`v11`, `v12`, ... on
+    ADPCM-A `SDRAD` and `v21`, `v22`, ... on ADPCM-B `SDPAD`) into distinct
+    `v_rom_a` and `v_rom_b` buffers, while sharing unified `NEO-PCM` V-ROM sets
+    (`v1`, `v2`, ...) across both channels.
 - **TerraOnion `.neo` single-file images:** Reads the 4 KiB `"NEO"` header
   followed by raw `P`, `S`, `M`, `V1`, `V2`, and pre-interleaved `C` blocks.
 
@@ -38,7 +42,7 @@ implemented in `crates/ngemu-core/src/cartridge.rs`.
 ## Sources and known gaps
 
 - NeoGeo Development Wiki (`wiki.neogeodev.org`): "68k memory map",
-  "Bankswitching", "NEO-PVC", "Cartridge header".
+  "Bankswitching", "NEO-PVC", "Cartridge header", "V ROM", "PCM".
 - TerraOnion `.neo` file format specification.
 - Proprietary cartridge encryption ASICs (`CMC42`, `CMC50`, `SMA`, `PCM2`,
   `PVC` ROM ciphers) are not included in this pure from-scratch core;

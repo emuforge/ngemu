@@ -28,7 +28,7 @@ the host output rate (44,100 Hz) in `ngemu-core`:
 |---|---|---|
 | `$04` | Status 0 (bit 1 = Timer B, bit 0 = Timer A) | Port A register address |
 | `$05` | SSG readback (when addr `<= $0F`) | Port A register data (SSG, ADPCM-B, timers, FM ch 1–2) |
-| `$06` | Status 1 masked by `$1C` (bit 7 = B EOS, bits 5..0 = A1–A6 EOS) | Port B register address |
+| `$06` | Status 1 masked by `$1C` (bit 7 = B EOS, bits 5..0 = A1-A6 EOS; masked bits in `$1C` do not latch on EOS) | Port B register address |
 | `$07` | `$FF` | Port B register data (ADPCM-A, FM ch 5–6) |
 
 ## Timers and interrupts

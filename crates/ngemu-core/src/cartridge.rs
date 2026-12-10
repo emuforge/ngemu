@@ -97,9 +97,10 @@ impl Cartridge {
         let c_rom = take(c_size);
 
         normalize_p_rom(&mut p_rom);
-        let (v_rom_a, v_rom_b) = if v2.is_empty() { (v1.clone(), v1) } else { (v1, v2) };
+        let (v_rom_a, v_rom_b, v_shared) =
+            if v2.is_empty() { (v1.clone(), v1, true) } else { (v1, v2, false) };
 
-        Ok(Self::finalize(p_rom, s_rom, m_rom, v_rom_a, v_rom_b, c_rom))
+        Ok(Self::finalize(p_rom, s_rom, m_rom, v_rom_a, v_rom_b, v_shared, c_rom))
     }
 
     /// Parse a MAME-style Neo Geo `.zip` ROM set (or a `.zip` containing a `.neo` image).
@@ -166,11 +167,10 @@ impl Cartridge {
 
         let s_rom: Vec<u8> = s_parts.into_iter().flat_map(|(_, d)| d).collect();
         let m_rom: Vec<u8> = m_parts.into_iter().flat_map(|(_, d)| d).collect();
-        let v_rom: Vec<u8> = v_parts.into_iter().flat_map(|(_, d)| d).collect();
+        let (v_rom_a, v_rom_b, v_shared) = split_v_roms(v_parts);
         let c_rom = interleave_c_roms(c_parts);
 
-        let v_rom_b = v_rom.clone();
-        Ok(Self::finalize(p_rom, s_rom, m_rom, v_rom, v_rom_b, c_rom))
+        Ok(Self::finalize(p_rom, s_rom, m_rom, v_rom_a, v_rom_b, v_shared, c_rom))
     }
 
     fn finalize(
@@ -179,6 +179,7 @@ impl Cartridge {
         m_rom: Vec<u8>,
         v_rom_a: Vec<u8>,
         v_rom_b: Vec<u8>,
+        v_shared: bool,
         c_rom: Vec<u8>,
     ) -> Self {
         let ngh_id =
@@ -192,11 +193,24 @@ impl Cartridge {
         };
 
         // Compute deterministic SHA-1 title ID over canonical ROM buffers.
+        // Split ADPCM-A / ADPCM-B cartridges hash V-A followed by V-B as one
+        // combined V buffer so `.zip` and `.neo` sets produce the same title ID.
         let mut hasher = Sha1::new();
-        for buf in [&p_rom, &s_rom, &m_rom, &v_rom_a, &c_rom] {
+        for buf in [&p_rom, &s_rom, &m_rom] {
             hasher.update((buf.len() as u64).to_le_bytes());
             hasher.update(buf);
         }
+        if v_shared {
+            hasher.update((v_rom_a.len() as u64).to_le_bytes());
+            hasher.update(&v_rom_a);
+        } else {
+            let v_len = (v_rom_a.len() + v_rom_b.len()) as u64;
+            hasher.update(v_len.to_le_bytes());
+            hasher.update(&v_rom_a);
+            hasher.update(&v_rom_b);
+        }
+        hasher.update((c_rom.len() as u64).to_le_bytes());
+        hasher.update(&c_rom);
         let digest = hasher.finalize();
         let mut title_id = String::with_capacity(40);
         for b in digest {
@@ -377,6 +391,38 @@ fn parse_rom_tag(tag: &str) -> Option<(RomKind, u32)> {
         b'v' => Some((RomKind::V, idx)),
         b'c' => Some((RomKind::C, idx)),
         _ => None,
+    }
+}
+
+/// Separate V-ROM chips into `(v_rom_a, v_rom_b, v_shared)`.
+///
+/// Early pre-`NEO-PCM` Neo Geo PROG boards (`PROG-HERO`, `PROG-8MB`, `PROG-G2`,
+/// `PROG42G-1`, `PROG-EP`, etc.) wire ADPCM-A (`SDRAD`) and ADPCM-B (`SDPAD`)
+/// to physically separate ROM chips labeled `V1x` (`v11`, `v12`, ...) for
+/// ADPCM-A and `V2x` (`v21`, `v22`, ...) for ADPCM-B. Later `NEO-PCM` boards
+/// multiplex both channels onto a single unified V-ROM space (`v1`, `v2`, ...).
+///
+/// Source: NeoGeo Development Wiki (`wiki.neogeodev.org`), "V ROM", "PCM".
+fn split_v_roms(v_parts: Vec<(u32, Vec<u8>)>) -> (Vec<u8>, Vec<u8>, bool) {
+    let has_v1x = v_parts.iter().any(|(idx, _)| (10..=19).contains(idx));
+    let has_v2x = v_parts.iter().any(|(idx, _)| (20..=29).contains(idx));
+    let all_split_bus = v_parts.iter().all(|(idx, _)| (10..=29).contains(idx));
+
+    if all_split_bus && has_v1x && has_v2x {
+        let mut v_rom_a = Vec::new();
+        let mut v_rom_b = Vec::new();
+        for (idx, data) in v_parts {
+            if idx < 20 {
+                v_rom_a.extend_from_slice(&data);
+            } else {
+                v_rom_b.extend_from_slice(&data);
+            }
+        }
+        (v_rom_a, v_rom_b, false)
+    } else {
+        let v_rom: Vec<u8> = v_parts.into_iter().flat_map(|(_, d)| d).collect();
+        let v_rom_b = v_rom.clone();
+        (v_rom, v_rom_b, true)
     }
 }
 
@@ -736,6 +782,74 @@ mod tests {
         assert_eq!(cart.p_rom.len(), 0x200);
         assert_eq!(cart.s_rom.len(), 0x100);
         assert_eq!(cart.c_tiles.len(), 32);
+    }
+
+    #[test]
+    fn from_bytes_splits_v1x_and_v2x_roms_for_adpcm_a_and_b_and_matches_neo_title_id() {
+        let mut p1 = vec![0u8; 0x200];
+        p1[0x100..0x107].copy_from_slice(b"NEO-GEO");
+        p1[0x108..0x10A].copy_from_slice(&0x0019u16.to_be_bytes());
+        let s1 = vec![0x11u8; 0x100];
+        let m1 = vec![0x22u8; 0x100];
+        let v11 = vec![0xA1u8; 0x100];
+        let v12 = vec![0xA2u8; 0x100];
+        let v21 = vec![0xB1u8; 0x100];
+        let c1 = vec![0xAAu8; 64];
+        let c2 = vec![0x55u8; 64];
+
+        let zip_bytes = make_stored_zip(&[
+            ("019-p1.rom", &p1),
+            ("019-s1.rom", &s1),
+            ("019-m1.rom", &m1),
+            ("019-v21.rom", &v21),
+            ("019-v11.rom", &v11),
+            ("019-v12.rom", &v12),
+            ("019-c1.rom", &c1),
+            ("019-c2.rom", &c2),
+        ]);
+        let zip_cart = Cartridge::from_bytes(&zip_bytes).unwrap();
+        assert_eq!(zip_cart.v_rom_a.len(), 0x200);
+        assert_eq!(&zip_cart.v_rom_a[..0x100], v11.as_slice());
+        assert_eq!(&zip_cart.v_rom_a[0x100..], v12.as_slice());
+        assert_eq!(zip_cart.v_rom_b, v21);
+
+        // Equivalent `.neo` image with V1 = v11 + v12 and V2 = v21 must match title_id.
+        let c_interleaved = interleave_c_roms(vec![(1, c1), (2, c2)]);
+        let mut neo = vec![0u8; 0x1000];
+        neo[0..3].copy_from_slice(b"NEO");
+        neo[0x04..0x08].copy_from_slice(&(p1.len() as u32).to_le_bytes());
+        neo[0x08..0x0C].copy_from_slice(&(s1.len() as u32).to_le_bytes());
+        neo[0x0C..0x10].copy_from_slice(&(m1.len() as u32).to_le_bytes());
+        neo[0x10..0x14].copy_from_slice(&((v11.len() + v12.len()) as u32).to_le_bytes());
+        neo[0x14..0x18].copy_from_slice(&(v21.len() as u32).to_le_bytes());
+        neo[0x18..0x1C].copy_from_slice(&(c_interleaved.len() as u32).to_le_bytes());
+        neo.extend_from_slice(&p1);
+        neo.extend_from_slice(&s1);
+        neo.extend_from_slice(&m1);
+        neo.extend_from_slice(&v11);
+        neo.extend_from_slice(&v12);
+        neo.extend_from_slice(&v21);
+        neo.extend_from_slice(&c_interleaved);
+
+        let neo_cart = Cartridge::from_bytes(&neo).unwrap();
+        assert_eq!(neo_cart.v_rom_a, zip_cart.v_rom_a);
+        assert_eq!(neo_cart.v_rom_b, zip_cart.v_rom_b);
+        assert_eq!(neo_cart.title_id, zip_cart.title_id);
+    }
+
+    #[test]
+    fn split_v_roms_keeps_unified_single_digit_and_multi_bank_sets_shared() {
+        let (a, b, shared) = split_v_roms(vec![(1, vec![1, 2]), (2, vec![3, 4])]);
+        assert!(shared);
+        assert_eq!(a, vec![1, 2, 3, 4]);
+        assert_eq!(b, vec![1, 2, 3, 4]);
+
+        // Sets containing V3x/V4x chips (e.g. PROG-NAM) are not split as V1x/V2x.
+        let (a, b, shared) =
+            split_v_roms(vec![(11, vec![1]), (21, vec![2]), (31, vec![3]), (41, vec![4])]);
+        assert!(shared);
+        assert_eq!(a, vec![1, 2, 3, 4]);
+        assert_eq!(b, vec![1, 2, 3, 4]);
     }
 
     #[test]

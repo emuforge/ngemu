@@ -219,11 +219,7 @@ impl Ym2610 {
             0x1B => self.adpcm_b.level = val,
             0x1C => {
                 // Flag control: bits set to 1 clear and mask the corresponding EOS status bits.
-                if val & 0x80 != 0 {
-                    // Wait: bit 7 is ADPCM-B flag mask/reset on YM2610 ($1C).
-                    self.status1 &= !0x80;
-                }
-                self.status1 &= !(val & 0x3F);
+                self.status1 &= !(val & 0xBF);
                 self.flag_mask = val & 0xBF;
             }
             0x22 => {
@@ -571,7 +567,7 @@ impl Ym2610 {
                     let ch = &mut self.adpcm_a[i];
                     if tick_a {
                         if ch.step(v_rom_a) {
-                            self.status1 |= 1 << i;
+                            self.status1 |= (1 << i) & !self.flag_mask;
                         }
                         if !ch.playing && ch.sample == 0 {
                             self.adpcm_a_active &= !(1 << i);
@@ -596,7 +592,7 @@ impl Ym2610 {
                     mask &= mask - 1;
                     let ch = &mut self.adpcm_a[i];
                     if ch.step(v_rom_a) {
-                        self.status1 |= 1 << i;
+                        self.status1 |= (1 << i) & !self.flag_mask;
                     }
                     if !ch.playing && ch.sample == 0 {
                         self.adpcm_a_active &= !(1 << i);
@@ -608,7 +604,7 @@ impl Ym2610 {
         // 6. ADPCM-B (Delta-T).
         let (bl, br, b_eos) = self.adpcm_b.step(v_rom_b);
         if b_eos {
-            self.status1 |= 0x80;
+            self.status1 |= 0x80 & !self.flag_mask;
         }
         if !emit {
             return (0, 0);
@@ -729,6 +725,52 @@ mod tests {
             ym.step_sample(&vrom, &[]);
         }
         assert_ne!(ym.read_port(2) & 0x01, 0, "ADPCM-A ch 0 EOS flag should be set");
+    }
+
+    #[test]
+    fn ym2610_masked_eos_flags_do_not_latch_while_masked() {
+        let mut ym = Ym2610::new();
+        let vrom = vec![0x35u8; 512];
+        // Mask ADPCM-A ch 0 (bit 0) and ADPCM-B (bit 7) via $1C.
+        ym.write_port(0, 0x1C);
+        ym.write_port(1, 0x81);
+
+        // Run ADPCM-A ch 0 and ADPCM-B to EOS while masked.
+        ym.write_port(2, 0x10);
+        ym.write_port(3, 0x00);
+        ym.write_port(2, 0x18);
+        ym.write_port(3, 0x00);
+        ym.write_port(2, 0x20);
+        ym.write_port(3, 0x00);
+        ym.write_port(2, 0x28);
+        ym.write_port(3, 0x00);
+        ym.write_port(2, 0x00);
+        ym.write_port(3, 0x01);
+
+        ym.write_port(0, 0x12);
+        ym.write_port(1, 0x00);
+        ym.write_port(0, 0x13);
+        ym.write_port(1, 0x00);
+        ym.write_port(0, 0x14);
+        ym.write_port(1, 0x00);
+        ym.write_port(0, 0x15);
+        ym.write_port(1, 0x00);
+        ym.write_port(0, 0x19);
+        ym.write_port(1, 0xFF);
+        ym.write_port(0, 0x1A);
+        ym.write_port(1, 0xFF);
+        ym.write_port(0, 0x1B);
+        ym.write_port(1, 0xFF);
+        ym.write_port(0, 0x10);
+        ym.write_port(1, 0x80);
+
+        for _ in 0..2000 {
+            ym.step_sample(&vrom, &vrom);
+        }
+        // Unmask both flags; neither should have latched while masked.
+        ym.write_port(0, 0x1C);
+        ym.write_port(1, 0x00);
+        assert_eq!(ym.read_port(2) & 0x81, 0);
     }
 
     #[test]
