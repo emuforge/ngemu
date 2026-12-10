@@ -2589,4 +2589,145 @@ mod tests {
         let Media::Cd(cd) = &c.media else { panic!("expected CD media") };
         assert_eq!(&cd.z80_ram[0xD200..0xD202], &[0xAA, 0x55]);
     }
+
+    #[test]
+    fn mvs_and_aes_player_start_continue_p2_join_and_credit_deduction() {
+        // Minimal synthetic Neo Geo cartridge:
+        //   $0064: VBlank -> $C00438 (SYSTEM_INT1 -> calls SYSTEM_IO)
+        //   $0122: USER -> JMP $0300 (Init returns via SYSTEM_RETURN; Demo spins with IRQs on)
+        //   $0128: PLAYER_START -> JMP $0340:
+        //          increments $100000, copies $10FDB4 -> $100001, sets $10FDAF = 2,
+        //          sets $10FDB6 = 1 if bit 0 of $10FDB4, $10FDB7 = 1 if bit 1, RTS.
+        //   $0134: COIN_SOUND -> RTS ($4E75)
+        let mut p1 = vec![0u8; 0x20000];
+        p1[0x100..0x107].copy_from_slice(b"NEO-GEO");
+        p1[0x108..0x10A].copy_from_slice(&0x0042u16.to_be_bytes());
+        p1[0x116..0x11A].copy_from_slice(&0x0000_0200u32.to_be_bytes());
+        p1[0x11A..0x11E].copy_from_slice(&0x0000_0200u32.to_be_bytes());
+        p1[0x11E..0x122].copy_from_slice(&0x0000_0200u32.to_be_bytes());
+        p1[0x064..0x068].copy_from_slice(&0x00C0_0438u32.to_be_bytes());
+        p1[0x122..0x128].copy_from_slice(&[0x4E, 0xF9, 0x00, 0x00, 0x03, 0x00]);
+        p1[0x128..0x12E].copy_from_slice(&[0x4E, 0xF9, 0x00, 0x00, 0x03, 0x40]);
+        p1[0x134..0x136].copy_from_slice(&[0x4E, 0x75]); // RTS
+
+        let user_code: &[u8] = &[
+            0x4A, 0x39, 0x00, 0x10, 0xFD, 0xAE, // TST.B ($10FDAE).L
+            0x66, 0x06, // BNE.S +6
+            0x4E, 0xF9, 0x00, 0xC0, 0x04, 0x44, // JMP $C00444 (SYSTEM_RETURN)
+            0x46, 0xFC, 0x20, 0x00, // MOVE.W #$2000, SR
+            0x60, 0xFE, // BRA.S -2
+        ];
+        p1[0x300..0x300 + user_code.len()].copy_from_slice(user_code);
+
+        // PLAYER_START handler at $0340:
+        //   ADDQ.B #1, ($100000).L
+        //   MOVE.B ($10FDB4).L, D0
+        //   MOVE.B D0, ($100001).L
+        //   MOVE.B #2, ($10FDAF).L
+        //   BTST #0, D0; BEQ.S +8; MOVE.B #1, ($10FDB6).L
+        //   BTST #1, D0; BEQ.S +8; MOVE.B #1, ($10FDB7).L
+        //   RTS
+        let ps_code: &[u8] = &[
+            0x52, 0x39, 0x00, 0x10, 0x00, 0x00, // ADDQ.B #1, $100000
+            0x10, 0x39, 0x00, 0x10, 0xFD, 0xB4, // MOVE.B $10FDB4, D0
+            0x13, 0xC0, 0x00, 0x10, 0x00, 0x01, // MOVE.B D0, $100001
+            0x13, 0xFC, 0x00, 0x02, 0x00, 0x10, 0xFD, 0xAF, // MOVE.B #2, $10FDAF
+            0x08, 0x00, 0x00, 0x00, // BTST #0, D0
+            0x67, 0x08, // BEQ.S +8
+            0x13, 0xFC, 0x00, 0x01, 0x00, 0x10, 0xFD, 0xB6, // MOVE.B #1, $10FDB6
+            0x08, 0x00, 0x00, 0x01, // BTST #1, D0
+            0x67, 0x08, // BEQ.S +8
+            0x13, 0xFC, 0x00, 0x01, 0x00, 0x10, 0xFD, 0xB7, // MOVE.B #1, $10FDB7
+            0x4E, 0x75, // RTS
+        ];
+        p1[0x340..0x340 + ps_code.len()].copy_from_slice(ps_code);
+
+        let mut neo = vec![0u8; 0x1000 + p1.len()];
+        neo[0..3].copy_from_slice(b"NEO");
+        neo[4..8].copy_from_slice(&(p1.len() as u32).to_le_bytes());
+        neo[0x1000..].copy_from_slice(&p1);
+
+        // --- MVS (USA) ---
+        let mut c = Console::new();
+        c.set_settings(Settings {
+            system: SystemMode::Mvs,
+            region: Region::Usa,
+            ..Default::default()
+        });
+        c.load_cartridge(&neo).unwrap();
+        for _ in 0..4 {
+            c.step_frame([Pad::default(); 2]);
+        }
+
+        // 1. P1 Start with 0 credits must NOT call PLAYER_START.
+        c.step_frame([Pad(Pad::START), Pad::default()]);
+        c.step_frame([Pad::default(); 2]);
+        assert_eq!(c.peek_byte_68k(0x0010_0000), 0, "0 credits must not start on MVS");
+        assert_eq!(c.peek_byte_68k(0x0010_FDAF), 1);
+
+        // 2. Insert 2 P1 coins, then press P1 Start -> calls PLAYER_START and deducts 1 credit.
+        for _ in 0..2 {
+            c.step_frame([Pad(Pad::COIN), Pad::default()]);
+            c.step_frame([Pad::default(); 2]);
+        }
+        assert_eq!(c.mvs_sram[0x0034], 0x02);
+        c.step_frame([Pad(Pad::START), Pad::default()]);
+        c.step_frame([Pad::default(); 2]);
+        assert_eq!(c.peek_byte_68k(0x0010_0000), 1);
+        assert_eq!(c.peek_byte_68k(0x0010_0001), 0x01);
+        assert_eq!(c.peek_byte_68k(0x0010_FDAF), 2);
+        assert_eq!(c.peek_byte_68k(0x0010_FDB6), 1);
+        assert_eq!(c.mvs_sram[0x0034], 0x01, "1 credit must be deducted on P1 start");
+        assert_eq!(c.peek_byte_68k(0x0010_FE00), 0x01);
+
+        // 3. Pressing P1 Start while P1 is alive (BIOS_PLAYER_MOD1 == 1) must be ignored.
+        c.step_frame([Pad(Pad::START), Pad::default()]);
+        c.step_frame([Pad::default(); 2]);
+        assert_eq!(c.peek_byte_68k(0x0010_0000), 1, "P1 Start while alive must not re-start");
+        assert_eq!(c.mvs_sram[0x0034], 0x01);
+
+        // 4. P1 dies -> Continue (BIOS_USER_MODE == 2, BIOS_PLAYER_MOD1 == 2) -> P1 Start continues!
+        c.poke_byte_68k(0x0010_FDB6, 2);
+        c.step_frame([Pad(Pad::START), Pad::default()]);
+        c.step_frame([Pad::default(); 2]);
+        assert_eq!(c.peek_byte_68k(0x0010_0000), 2, "P1 Start on Continue must call PLAYER_START");
+        assert_eq!(c.peek_byte_68k(0x0010_0001), 0x01);
+        assert_eq!(c.peek_byte_68k(0x0010_FDB6), 1);
+        assert_eq!(c.mvs_sram[0x0034], 0x00, "Continue must deduct 1 credit");
+
+        // 5. P2 inserts a coin and presses P2 Start mid-game -> P2 joins and deducts P2 credit.
+        c.step_frame([Pad::default(), Pad(Pad::COIN)]);
+        c.step_frame([Pad::default(); 2]);
+        assert_eq!(c.mvs_sram[0x0035], 0x01);
+        c.step_frame([Pad::default(), Pad(Pad::START)]);
+        c.step_frame([Pad::default(); 2]);
+        assert_eq!(c.peek_byte_68k(0x0010_0000), 3, "P2 mid-game join must call PLAYER_START");
+        assert_eq!(c.peek_byte_68k(0x0010_0001), 0x02);
+        assert_eq!(c.peek_byte_68k(0x0010_FDB7), 1);
+        assert_eq!(c.mvs_sram[0x0035], 0x00);
+
+        // --- AES (free play) ---
+        let mut aes = Console::new();
+        aes.set_settings(Settings {
+            system: SystemMode::Aes,
+            region: Region::Usa,
+            ..Default::default()
+        });
+        aes.load_cartridge(&neo).unwrap();
+        for _ in 0..4 {
+            aes.step_frame([Pad::default(); 2]);
+        }
+        aes.step_frame([Pad(Pad::START), Pad::default()]);
+        aes.step_frame([Pad::default(); 2]);
+        assert_eq!(aes.peek_byte_68k(0x0010_0000), 1, "AES free play must start with 0 credits");
+        // Alive P1 Start must not call PLAYER_START (games read BIOS_STATCHANGE to pause).
+        aes.step_frame([Pad(Pad::START), Pad::default()]);
+        aes.step_frame([Pad::default(); 2]);
+        assert_eq!(aes.peek_byte_68k(0x0010_0000), 1);
+        // Continue on AES must call PLAYER_START.
+        aes.poke_byte_68k(0x0010_FDB6, 2);
+        aes.step_frame([Pad(Pad::START), Pad::default()]);
+        aes.step_frame([Pad::default(); 2]);
+        assert_eq!(aes.peek_byte_68k(0x0010_0000), 2);
+    }
 }

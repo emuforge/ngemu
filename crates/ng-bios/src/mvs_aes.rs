@@ -249,7 +249,9 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.jmp_abs(0x0000_0122);
 
     a.label("sys_ret_not_init");
-    // After Demo/Game ends, re-enter Demo (2).
+    // After Demo/Game ends, clear player modes and re-enter Demo (2).
+    a.clr_w_abs(0x0010_FDB6); // BIOS_PLAYER_MOD1, BIOS_PLAYER_MOD2 = 0
+    a.clr_w_abs(0x0010_FDB8); // BIOS_PLAYER_MOD3, BIOS_PLAYER_MOD4 = 0
     a.move_b_imm_abs(0x02, 0x0010_FDAE);
     a.move_b_imm_abs(0x01, 0x0010_FDAF);
     a.move_b_imm_abs(0x80, 0x0010_FD80); // Hand VBlank to game for Demo/Title
@@ -370,8 +372,8 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.beq("sys_io_check_start");
 
     // Coin 1 or Coin 2 inserted: temporarily unlock MVS SRAM, BCD-increment credits
-    // in $D00034/$D00035 (capped at 99), mirror to $10FE00/$10FE01, re-lock SRAM,
-    // and call cartridge COIN_SOUND ($000134).
+    // in $D00034/$D00035 (capped at 99; JP/EU share $D00034 across both chutes),
+    // mirror to $10FE00/$10FE01, re-lock SRAM, and call cartridge COIN_SOUND ($000134).
     a.btst_imm_d(0, 2);
     a.beq("sys_io_coin2");
     a.move_b_abs_d(0x00D0_0034, 0);
@@ -389,6 +391,21 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.label("sys_io_coin2");
     a.btst_imm_d(1, 2);
     a.beq("sys_io_check_start");
+    // USA ($10FD83 == 1) uses separate chute $D00035; JP/EU share $D00034.
+    a.cmpi_b_abs(0x01, 0x0010_FD83);
+    a.beq("sys_io_coin2_usa");
+    a.move_b_abs_d(0x00D0_0034, 0);
+    a.cmpi_b_d(0x99, 0);
+    a.beq("sys_io_coin2_snd");
+    a.moveq(1, 1);
+    a.andi_ccr(0x00);
+    a.abcd_d_d(1, 0);
+    a.move_b_imm_abs(0x00, 0x003A_001D); // REG_SRAMUNLOCK
+    a.move_b_d_abs(0, 0x00D0_0034);
+    a.move_b_d_abs(0, 0x0010_FE00);
+    a.move_b_imm_abs(0x00, 0x003A_000D); // REG_SRAMLOCK
+    a.bra("sys_io_coin2_snd");
+    a.label("sys_io_coin2_usa");
     a.move_b_abs_d(0x00D0_0035, 0);
     a.cmpi_b_d(0x99, 0);
     a.beq("sys_io_coin2_snd");
@@ -402,25 +419,117 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.label("sys_io_coin2_snd");
     a.jsr_abs(0x0000_0134);
 
-    // --- Start button handling during Demo/Title ($10FDAF == 1) ---
+    // --- Start / Continue / Mid-game Join handling ($10FDAF != 0) ---
+    // Active during both Title/Demo ($10FDAF == 1) and In-Game ($10FDAF == 2,
+    // which includes Continue countdowns where BIOS_PLAYER_MOD1/2 == 2 and
+    // mid-game 2P joins where BIOS_PLAYER_MOD2 == 0). Never dispatches for a
+    // player whose BIOS_PLAYER_MOD is 1 (already playing, e.g. AES pause).
+    // On MVS ($10FD82 != 0), requires available credits before calling
+    // PLAYER_START ($000128) and deducts 1 BCD credit for each bit remaining set
+    // in BIOS_START_FLAG ($10FDB4) on return (unless CREDIT_DOWN already ran).
     a.label("sys_io_check_start");
-    a.cmpi_b_abs(0x01, 0x0010_FDAF); // Only dispatch PLAYER_START in Title/Demo mode
-    a.bne("sys_io_done");
+    a.tst_b_abs(0x0010_FDAF); // Skip only during Init (0)
+    a.beq("sys_io_done");
     a.move_b_abs_d(0x0010_FDAD, 0); // STATCHANGE
     a.andi_b_d(0x05, 0); // Bit 0 = P1 Start, Bit 2 = P2 Start
     a.beq("sys_io_done");
-    // Build BIOS_START_FLAG ($10FDB4): bit 0 = P1, bit 1 = P2.
+
+    // Build BIOS_START_FLAG ($10FDB4) in D1: bit 0 = P1, bit 1 = P2.
     a.moveq(0, 1);
+
+    // P1 Start check: skip if P1 is already playing ($10FDB6 == 1) or MVS with 0 credits.
     a.btst_imm_d(0, 0);
     a.beq("sys_io_chk_p2s");
+    a.cmpi_b_abs(0x01, 0x0010_FDB6);
+    a.beq("sys_io_chk_p2s");
+    a.tst_b_abs(0x0010_FD82);
+    a.beq("sys_io_set_p1");
+    a.tst_b_abs(0x00D0_0034);
+    a.beq("sys_io_chk_p2s");
+    a.label("sys_io_set_p1");
     a.bset_imm_d(0, 1);
+
+    // P2 Start check: skip if P2 is already playing ($10FDB7 == 1) or MVS without credits.
     a.label("sys_io_chk_p2s");
     a.btst_imm_d(2, 0);
     a.beq("sys_io_call_start");
+    a.cmpi_b_abs(0x01, 0x0010_FDB7);
+    a.beq("sys_io_call_start");
+    a.tst_b_abs(0x0010_FD82);
+    a.beq("sys_io_set_p2");
+    a.cmpi_b_abs(0x01, 0x0010_FD83);
+    a.beq("sys_io_p2_usa_cred");
+    // JP/EU shared chute ($D00034): need >= 2 if P1 is also starting on this frame, else >= 1.
+    a.move_b_abs_d(0x00D0_0034, 2);
+    a.beq("sys_io_call_start");
+    a.btst_imm_d(0, 1);
+    a.beq("sys_io_set_p2");
+    a.cmpi_b_d(0x01, 2);
+    a.beq("sys_io_call_start");
+    a.bra("sys_io_set_p2");
+    a.label("sys_io_p2_usa_cred");
+    a.tst_b_abs(0x00D0_0035);
+    a.beq("sys_io_call_start");
+    a.label("sys_io_set_p2");
     a.bset_imm_d(1, 1);
+
     a.label("sys_io_call_start");
+    a.tst_b_d(1);
+    a.beq("sys_io_done");
     a.move_b_d_abs(1, 0x0010_FDB4); // BIOS_START_FLAG
+    a.clr_b_abs(0x0010_FEF1); // Clear scratch flag tracking direct CREDIT_DOWN inside PLAYER_START
     a.jsr_abs(0x0000_0128); // Call cartridge PLAYER_START
+
+    // On MVS, deduct 1 BCD credit per bit still set in BIOS_START_FLAG ($10FDB4),
+    // unless PLAYER_START already called CREDIT_DOWN ($C00456) directly.
+    a.tst_b_abs(0x0010_FD82);
+    a.beq("sys_io_done");
+    a.tst_b_abs(0x0010_FEF1);
+    a.bne("sys_io_done");
+    a.move_b_abs_d(0x0010_FDB4, 2); // Accepted BIOS_START_FLAG
+    a.andi_b_d(0x03, 2);
+    a.beq("sys_io_done");
+    a.move_b_imm_abs(0x00, 0x003A_001D); // REG_SRAMUNLOCK
+    // Deduct P1 credit if bit 0 still set.
+    a.btst_imm_d(0, 2);
+    a.beq("sys_io_ded_p2");
+    a.move_b_abs_d(0x00D0_0034, 0);
+    a.moveq(1, 1);
+    a.andi_ccr(0x00);
+    a.sbcd_d_d(1, 0);
+    a.bcc_cc("sys_io_ded_p1_store");
+    a.moveq(0, 0);
+    a.label("sys_io_ded_p1_store");
+    a.move_b_d_abs(0, 0x00D0_0034);
+    a.move_b_d_abs(0, 0x0010_FE00);
+    // Deduct P2 credit if bit 1 still set.
+    a.label("sys_io_ded_p2");
+    a.btst_imm_d(1, 2);
+    a.beq("sys_io_ded_lock");
+    a.cmpi_b_abs(0x01, 0x0010_FD83);
+    a.beq("sys_io_ded_p2_usa");
+    a.move_b_abs_d(0x00D0_0034, 0);
+    a.moveq(1, 1);
+    a.andi_ccr(0x00);
+    a.sbcd_d_d(1, 0);
+    a.bcc_cc("sys_io_ded_p2_shared_store");
+    a.moveq(0, 0);
+    a.label("sys_io_ded_p2_shared_store");
+    a.move_b_d_abs(0, 0x00D0_0034);
+    a.move_b_d_abs(0, 0x0010_FE00);
+    a.bra("sys_io_ded_lock");
+    a.label("sys_io_ded_p2_usa");
+    a.move_b_abs_d(0x00D0_0035, 0);
+    a.moveq(1, 1);
+    a.andi_ccr(0x00);
+    a.sbcd_d_d(1, 0);
+    a.bcc_cc("sys_io_ded_p2_usa_store");
+    a.moveq(0, 0);
+    a.label("sys_io_ded_p2_usa_store");
+    a.move_b_d_abs(0, 0x00D0_0035);
+    a.move_b_d_abs(0, 0x0010_FE01);
+    a.label("sys_io_ded_lock");
+    a.move_b_imm_abs(0x00, 0x003A_000D); // REG_SRAMLOCK
 
     a.label("sys_io_done");
     a.pop_regs(0x0307); // Restore D0-D2, A0-A1
@@ -473,6 +582,7 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.label("credit_down");
     a.tst_b_abs(0x0010_FD82);
     a.beq("cd_ret");
+    a.move_b_imm_abs(0x01, 0x0010_FEF1); // Record that CREDIT_DOWN ran directly
     a.push_regs(0xC000); // Save D0-D1
     a.move_b_imm_abs(0x00, 0x003A_001D); // REG_SRAMUNLOCK
     // P1
