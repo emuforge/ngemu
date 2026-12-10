@@ -279,6 +279,8 @@ pub struct Lspc2 {
     line_counts: Box<[u8; SCREEN_HEIGHT]>,
     /// True while `line_sprites` matches current `vram_high`.
     line_cache_valid: bool,
+    /// Active per-scanline sprite evaluation cap (`MAX_SPRITES_PER_LINE = 96` on stock hardware).
+    max_sprites_per_line: usize,
     /// Rendered `320 × 224` RGBA8888 framebuffer (`320 * 224 * 4` bytes).
     framebuffer: Box<[u8; SCREEN_WIDTH * SCREEN_HEIGHT * 4]>,
 }
@@ -337,6 +339,7 @@ impl Lspc2 {
                 .expect("line_sprites"),
             line_counts: Box::new([0u8; SCREEN_HEIGHT]),
             line_cache_valid: false,
+            max_sprites_per_line: MAX_SPRITES_PER_LINE,
             framebuffer: vec![0u8; SCREEN_WIDTH * SCREEN_HEIGHT * 4]
                 .into_boxed_slice()
                 .try_into()
@@ -373,6 +376,25 @@ impl Lspc2 {
     #[inline(always)]
     pub fn framebuffer(&self) -> &[u8] {
         self.framebuffer.as_slice()
+    }
+
+    /// Return the active per-scanline sprite evaluation limit (`96` on stock hardware).
+    #[inline(always)]
+    pub const fn max_sprites_per_line(&self) -> usize {
+        self.max_sprites_per_line
+    }
+
+    /// Override the per-scanline sprite evaluation limit (clamped to `1..=MAX_SPRITES`).
+    ///
+    /// Stock hardware uses `MAX_SPRITES_PER_LINE` (`96`). Setting a higher limit
+    /// (up to `MAX_SPRITES` = `381`) takes effect immediately on the next scanline
+    /// without altering VRAM or savestate layout.
+    pub fn set_max_sprites_per_line(&mut self, limit: usize) {
+        let clamped = limit.clamp(1, MAX_SPRITES);
+        if self.max_sprites_per_line != clamped {
+            self.max_sprites_per_line = clamped;
+            self.line_cache_valid = false;
+        }
     }
 
     /// Read a word directly from VRAM (`0x0000..=0x7FFF` lower, `0x8000..=0x87FF` upper).
@@ -759,11 +781,12 @@ impl Lspc2 {
 
     fn render_scanline_impl<T: SpriteTiles>(&mut self, y: usize, c_tiles: T, s_tiles: &[u8]) {
         let total_tiles = c_tiles.total_tiles();
+        let use_line_cache = self.max_sprites_per_line == MAX_SPRITES_PER_LINE;
         if self.sprites_enabled && total_tiles > 0 {
             if self.scb_dirty {
                 self.rebuild_active_sprites();
             }
-            if y == 0 && !self.line_cache_valid {
+            if y == 0 && !self.line_cache_valid && use_line_cache {
                 self.build_line_sprite_cache();
             }
         }
@@ -786,9 +809,9 @@ impl Lspc2 {
             *px = bg;
         }
 
-        // 1. Sprite layer (up to 96 active sprites per scanline).
+        // 1. Sprite layer (up to 96 active sprites per scanline on stock hardware).
         if self.sprites_enabled && total_tiles > 0 {
-            if self.line_cache_valid {
+            if self.line_cache_valid && use_line_cache {
                 let count = usize::from(self.line_counts[y]);
                 let base = y * MAX_SPRITES_PER_LINE;
                 render_cached_sprites_on_line(
@@ -813,6 +836,7 @@ impl Lspc2 {
                     &c_tiles,
                     total_tiles,
                     pal_rgba,
+                    self.max_sprites_per_line,
                 );
             }
         }
@@ -1039,6 +1063,7 @@ fn render_sprites_on_line<T: SpriteTiles>(
     c_tiles: &T,
     total_tiles: usize,
     pal_rgba: &[[u8; 4]; 0x1000],
+    max_sprites_per_line: usize,
 ) {
     // Scanline in the 256-line coordinate space starting at $100: visible y=0 is line 16.
     let y_in_256 = (y + 16) as u16;
@@ -1091,9 +1116,10 @@ fn render_sprites_on_line<T: SpriteTiles>(
             (slot, row)
         };
 
-        // Hardware limit: 96 active sprites per scanline (counted even if off-screen in X).
+        // Hardware limit: 96 active sprites per scanline (counted even if off-screen in X),
+        // or the active override set via `Lspc2::set_max_sprites_per_line`.
         active_count += 1;
-        if active_count > MAX_SPRITES_PER_LINE {
+        if active_count > max_sprites_per_line {
             break;
         }
 
@@ -1269,5 +1295,44 @@ mod tests {
         planar[128 + 64 + 13] ^= 0xA5;
         pack_sprite_row_at(&planar, &mut ranged, 128 + 64 + 13);
         assert_eq!(ranged, pack_sprite_tiles(&planar));
+    }
+
+    #[test]
+    fn sprite_line_limit_override_renders_past_96_and_restores_cleanly() {
+        let mut lspc = Lspc2::new();
+        lspc.write_palette(16 + 3, 0x00F0); // Palette 1, color 3 = bright green
+        lspc.write_palette(0x0FFF, 0x8000); // Backdrop black
+
+        // Place 96 dummy sprites on scanline 0 (off-screen X=360, still counted by LSPC2),
+        // then sprite 97 visible at X=16.
+        for s in 1..=96u16 {
+            lspc.write_vram(0x8000 + s, 0x0FFF);
+            lspc.write_vram(0x8200 + s, (496u16 << 7) | 1);
+            lspc.write_vram(0x8400 + s, 360u16 << 7);
+        }
+        lspc.write_vram(0x8000 + 97, 0x0FFF);
+        lspc.write_vram(0x8200 + 97, (496u16 << 7) | 1);
+        lspc.write_vram(0x8400 + 97, 16u16 << 7);
+        lspc.write_vram(97 * 64, 1);
+        lspc.write_vram(97 * 64 + 1, 1 << 8);
+
+        let mut c_tiles = vec![0u8; 256];
+        c_tiles[128 + 64] = 0x01;
+        c_tiles[128 + 65] = 0x01;
+
+        let off = 16 * 4;
+        // At stock 96-sprite hardware cap, sprite 97 is dropped.
+        lspc.render_scanline(0, &c_tiles, &[]);
+        assert_eq!(&lspc.framebuffer()[off..off + 3], &[0, 0, 0]);
+
+        // Uncapped (381): sprite 97 renders bright green.
+        lspc.set_max_sprites_per_line(MAX_SPRITES);
+        lspc.render_scanline(0, &c_tiles, &[]);
+        assert!(lspc.framebuffer()[off + 1] > 240);
+
+        // Restoring stock 96 drops sprite 97 again.
+        lspc.set_max_sprites_per_line(MAX_SPRITES_PER_LINE);
+        lspc.render_scanline(0, &c_tiles, &[]);
+        assert_eq!(&lspc.framebuffer()[off..off + 3], &[0, 0, 0]);
     }
 }

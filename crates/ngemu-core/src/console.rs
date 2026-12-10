@@ -11,7 +11,7 @@ use forge_state::{StateIo, Stateful};
 use forge_z80::{Bus as Z80Bus, Cpu as Z80Cpu};
 use ng_bios::{build_cd_bios, build_mvs_aes_bios, build_sfix, build_sm1, cd_svc};
 use ng_m68000::{Bus as M68kBus, Cpu as M68kCpu};
-use ng_video::{Lspc2, SCANLINES_PER_FRAME};
+use ng_video::{Lspc2, MAX_SPRITES, MAX_SPRITES_PER_LINE, SCANLINES_PER_FRAME};
 use ng_ym2610::{NATIVE_SAMPLE_RATE, Ym2610};
 
 use crate::cartridge::{Board, Cartridge, PvcState};
@@ -78,6 +78,34 @@ pub struct Settings {
     pub region: Region,
     /// CD drive speed (applies to Neo Geo CD / CDZ images).
     pub cd_speed: CdSpeed,
+}
+
+/// General hardware timing and sprite-limit overrides exposed as a plug point
+/// for optional extras.
+///
+/// Defaults match stock Neo Geo hardware: 12 MHz MC68000 (`768` cycles per
+/// scanline, `0` extra VBlank cycles) and `96` sprites per scanline on LSPC2.
+/// Z80, YM2610, and display refresh always stay locked to native hardware rates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HardwareLimits {
+    /// MC68000 cycles executed per active scanline (`M68K_CYCLES_PER_LINE = 768` at 1x).
+    pub m68k_cycles_per_line: u64,
+    /// Extra MC68000 cycles injected during VSync/VBlank (`0` on stock hardware).
+    /// Keeps active-display scanline and raster timing at stock 12 MHz while
+    /// giving heavy games additional CPU headroom per frame.
+    pub m68k_extra_vblank_cycles: u64,
+    /// Maximum sprites evaluated per scanline by LSPC2 (`96` stock, up to `381`).
+    pub max_sprites_per_line: usize,
+}
+
+impl Default for HardwareLimits {
+    fn default() -> Self {
+        Self {
+            m68k_cycles_per_line: M68K_CYCLES_PER_LINE,
+            m68k_extra_vblank_cycles: 0,
+            max_sprites_per_line: MAX_SPRITES_PER_LINE,
+        }
+    }
 }
 
 /// Active media loaded in the console.
@@ -156,7 +184,11 @@ pub struct Console {
     pub watchdog_armed: bool,
     /// Current controller inputs `[P1, P2]`.
     pub pads: [Pad; 2],
-    /// Accumulated 68k cycles within the current frame (`0..M68K_CYCLES_PER_FRAME`).
+    /// Active 68000 cycles per scanline (`M68K_CYCLES_PER_LINE` = 768 on stock hardware).
+    m68k_cycles_per_line: u64,
+    /// Extra 68000 cycles added during VSync (`0` on stock hardware).
+    m68k_extra_vblank_cycles: u64,
+    /// Accumulated 68k cycles within the current frame.
     frame_m68k_start: u64,
     /// Next scanline boundary cycle (68k clock).
     next_line_cycle: u64,
@@ -217,6 +249,8 @@ impl Console {
             watchdog_frames: 0,
             watchdog_armed: false,
             pads: [Pad::default(); 2],
+            m68k_cycles_per_line: M68K_CYCLES_PER_LINE,
+            m68k_extra_vblank_cycles: 0,
             frame_m68k_start: 0,
             next_line_cycle: M68K_CYCLES_PER_LINE,
             audio_phase: 0.0,
@@ -285,6 +319,38 @@ impl Console {
         self.settings = settings;
         if need_bios && !self.custom_bios {
             self.rebuild_builtin_bios();
+        }
+    }
+
+    /// Return the active hardware timing and sprite-limit overrides.
+    #[inline(always)]
+    pub const fn hardware_limits(&self) -> HardwareLimits {
+        HardwareLimits {
+            m68k_cycles_per_line: self.m68k_cycles_per_line,
+            m68k_extra_vblank_cycles: self.m68k_extra_vblank_cycles,
+            max_sprites_per_line: self.lspc.max_sprites_per_line(),
+        }
+    }
+
+    /// Apply hardware timing and sprite-limit overrides live (takes effect on the
+    /// next frame/scanline without reset; Z80, YM2610, and display refresh remain
+    /// locked at stock hardware rates).
+    pub fn set_hardware_limits(&mut self, limits: HardwareLimits) {
+        self.m68k_cycles_per_line =
+            limits.m68k_cycles_per_line.clamp(M68K_CYCLES_PER_LINE, M68K_CYCLES_PER_LINE * 8);
+        self.m68k_extra_vblank_cycles =
+            limits.m68k_extra_vblank_cycles.min(M68K_CYCLES_PER_FRAME * 8);
+        self.lspc.set_max_sprites_per_line(limits.max_sprites_per_line.clamp(1, MAX_SPRITES));
+    }
+
+    /// Cycle budget for the current LSPC2 scanline (includes any extra VBlank
+    /// cycles on VSync scanline 0, while active scanlines stay at `m68k_cycles_per_line`).
+    #[inline(always)]
+    const fn cycles_for_scanline(&self, scanline: u16) -> u64 {
+        if scanline == 0 {
+            self.m68k_cycles_per_line + self.m68k_extra_vblank_cycles
+        } else {
+            self.m68k_cycles_per_line
         }
     }
 
@@ -366,7 +432,7 @@ impl Console {
         }
         self.m68k = cpu;
         self.frame_m68k_start = self.m68k.cycles();
-        self.next_line_cycle = self.frame_m68k_start + M68K_CYCLES_PER_LINE;
+        self.next_line_cycle = self.frame_m68k_start + self.cycles_for_scanline(self.lspc.scanline);
     }
 
     /// Access the rendered `320 × 224 × 4` RGBA8888 framebuffer.
@@ -503,8 +569,10 @@ impl Console {
         self.pads = pads;
         self.audio_out.clear();
         self.frame_m68k_start = self.m68k.cycles();
-        self.next_line_cycle = self.frame_m68k_start + M68K_CYCLES_PER_LINE;
-        self.frame_m68k_start + M68K_CYCLES_PER_FRAME
+        self.next_line_cycle = self.frame_m68k_start + self.cycles_for_scanline(self.lspc.scanline);
+        self.frame_m68k_start
+            + self.m68k_cycles_per_line * SCANLINES_PER_FRAME as u64
+            + self.m68k_extra_vblank_cycles
     }
 
     /// Step the MC68000 by one instruction, catching up scanlines, Z80, and audio
@@ -531,7 +599,7 @@ impl Console {
 
         while self.m68k.cycles() >= self.next_line_cycle {
             self.finish_scanline(render_video, render_audio);
-            self.next_line_cycle += M68K_CYCLES_PER_LINE;
+            self.next_line_cycle += self.cycles_for_scanline(self.lspc.scanline);
         }
         elapsed
     }
@@ -605,7 +673,7 @@ impl Console {
 
             while self.m68k.cycles() >= self.next_line_cycle {
                 self.finish_scanline(render_video, render_audio);
-                self.next_line_cycle += M68K_CYCLES_PER_LINE;
+                self.next_line_cycle += self.cycles_for_scanline(self.lspc.scanline);
             }
         }
         self.end_frame();
@@ -2405,7 +2473,8 @@ impl Stateful for Console {
             }
             if io.loading() {
                 self.frame_m68k_start = self.m68k.cycles();
-                self.next_line_cycle = self.frame_m68k_start + M68K_CYCLES_PER_LINE;
+                self.next_line_cycle =
+                    self.frame_m68k_start + self.cycles_for_scanline(self.lspc.scanline);
                 self.audio_out.clear();
             }
         });
@@ -2729,5 +2798,47 @@ mod tests {
         aes.step_frame([Pad(Pad::START), Pad::default()]);
         aes.step_frame([Pad::default(); 2]);
         assert_eq!(aes.peek_byte_68k(0x0010_0000), 2);
+    }
+
+    #[test]
+    fn hardware_limits_live_toggle_scales_68k_cycles_while_keeping_audio_and_state_intact() {
+        let mut c = Console::new();
+        assert_eq!(c.hardware_limits(), HardwareLimits::default());
+
+        // Step one frame at stock 1x speed.
+        let cyc0 = c.m68k.cycles();
+        c.step_frame([Pad::default(); 2]);
+        let stock_cycles = c.m68k.cycles() - cyc0;
+        let stock_audio_len = c.audio_samples().len();
+        assert!(stock_cycles >= M68K_CYCLES_PER_FRAME);
+        assert!(stock_cycles < M68K_CYCLES_PER_FRAME + 200);
+
+        // Live-toggle to 4x effective 68k (stock active lines + 3x extra VBlank cycles) + uncapped sprites.
+        let turbo = HardwareLimits {
+            m68k_cycles_per_line: M68K_CYCLES_PER_LINE,
+            m68k_extra_vblank_cycles: M68K_CYCLES_PER_FRAME * 3,
+            max_sprites_per_line: MAX_SPRITES,
+        };
+        c.set_hardware_limits(turbo);
+        let cyc1 = c.m68k.cycles();
+        c.step_frame([Pad::default(); 2]);
+        let turbo_cycles = c.m68k.cycles() - cyc1;
+        let turbo_audio_len = c.audio_samples().len();
+        assert!(turbo_cycles >= M68K_CYCLES_PER_FRAME * 4);
+        assert!(turbo_cycles < M68K_CYCLES_PER_FRAME * 4 + 200);
+        // Audio sample rate stays locked at 1x native speed (~44,100 / 59.1856 stereo pairs).
+        assert!(
+            turbo_audio_len.abs_diff(stock_audio_len) <= 4,
+            "audio sample count must stay 1x under 68k overclock ({turbo_audio_len} vs {stock_audio_len})"
+        );
+
+        // Loading a savestate preserves the active HardwareLimits override.
+        let saved = c.save_state();
+        c.set_hardware_limits(HardwareLimits::default());
+        assert!(c.load_state(&saved).is_ok());
+        assert_eq!(c.hardware_limits(), HardwareLimits::default());
+        c.set_hardware_limits(turbo);
+        assert!(c.load_state(&saved).is_ok());
+        assert_eq!(c.hardware_limits(), turbo);
     }
 }

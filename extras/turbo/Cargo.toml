@@ -1,0 +1,13 @@
+[package]
+name = "ngemu-turbo"
+description = "An extra of ngemu: live-toggleable No Lag mode (68000 overclock and uncapped sprites per scanline)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

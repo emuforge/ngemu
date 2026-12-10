@@ -11,6 +11,10 @@ use ngemu_core::{
     AUDIO_SAMPLE_RATE, CdSpeed, Console as NeoGeo, FRAME_RATE, Pad, Region, SCREEN_HEIGHT,
     SCREEN_WIDTH, Settings, SystemMode,
 };
+#[cfg(feature = "turbo")]
+use ngemu_core::{
+    HardwareLimits, M68K_CYCLES_PER_FRAME, M68K_CYCLES_PER_LINE, MAX_SPRITES, MAX_SPRITES_PER_LINE,
+};
 
 const fn btn(name: &'static str, pad: &'static str) -> Button {
     Button { name, pad }
@@ -50,8 +54,27 @@ const BUTTON_BITS: [u16; 12] = [
 const SETTING_SYSTEM: usize = 0;
 const SETTING_REGION: usize = 1;
 const SETTING_CD_SPEED: usize = 2;
+#[cfg(feature = "turbo")]
+const SETTING_CPU_SPEED: usize = 3;
 
-static SETTINGS: [Setting; 3] = [
+#[cfg(feature = "turbo")]
+static SETTINGS: [Setting; 4] = [OWN[0], OWN[1], OWN[2], CPU_SPEED_SETTING];
+#[cfg(not(feature = "turbo"))]
+static SETTINGS: [Setting; 3] = OWN;
+
+#[cfg(feature = "turbo")]
+const CPU_SPEED_SETTING: Setting = Setting {
+    name: ngemu_turbo::SETTING_NAME,
+    label: ngemu_turbo::SETTING_LABEL,
+    values: Values::Choice(&ngemu_turbo::CHOICES),
+    default: 0,
+    at_reset: false,
+    on_controls: false,
+    excludes: "",
+    per_game: true,
+};
+
+const OWN: [Setting; 3] = [
     Setting {
         name: "system",
         label: "System",
@@ -134,29 +157,65 @@ fn settings_from_start(start: &Start, name: Option<&str>) -> Settings {
 struct Game {
     console: NeoGeo,
     id_data: Vec<u8>,
+    #[cfg(feature = "turbo")]
+    no_lag: bool,
 }
 
 impl Game {
+    #[cfg(feature = "turbo")]
+    fn apply_turbo(console: &mut NeoGeo, no_lag: bool) {
+        let p = ngemu_turbo::profile(
+            no_lag,
+            M68K_CYCLES_PER_LINE,
+            M68K_CYCLES_PER_FRAME,
+            MAX_SPRITES_PER_LINE,
+            MAX_SPRITES,
+        );
+        console.set_hardware_limits(HardwareLimits {
+            m68k_cycles_per_line: p.m68k_cycles_per_line,
+            m68k_extra_vblank_cycles: p.m68k_extra_vblank_cycles,
+            max_sprites_per_line: p.max_sprites_per_line,
+        });
+    }
+
     fn load_disc(disc: Disc, start: &Start) -> Result<Box<dyn Console>, String> {
         let mut console = NeoGeo::new();
         console.set_settings(settings_from_start(start, start.game_name()));
+        #[cfg(feature = "turbo")]
+        let no_lag = start.settings().get(SETTING_CPU_SPEED).copied().unwrap_or(0) != 0;
+        #[cfg(feature = "turbo")]
+        Self::apply_turbo(&mut console, no_lag);
         console.load_cd(disc)?;
         let id_data = console.title_id().as_bytes().to_vec();
         if let Some(save) = start.battery(&id_data)? {
             console.load_save_ram(&save);
         }
-        Ok(Box::new(Self { console, id_data }))
+        Ok(Box::new(Self {
+            console,
+            id_data,
+            #[cfg(feature = "turbo")]
+            no_lag,
+        }))
     }
 
     fn load_cart(bytes: &[u8], start: &Start) -> Result<Self, String> {
         let mut console = NeoGeo::new();
         console.set_settings(settings_from_start(start, start.game_name()));
+        #[cfg(feature = "turbo")]
+        let no_lag = start.settings().get(SETTING_CPU_SPEED).copied().unwrap_or(0) != 0;
+        #[cfg(feature = "turbo")]
+        Self::apply_turbo(&mut console, no_lag);
         console.load_cartridge(bytes)?;
         let id_data = console.title_id().as_bytes().to_vec();
         if let Some(save) = start.battery(&id_data)? {
             console.load_save_ram(&save);
         }
-        Ok(Self { console, id_data })
+        Ok(Self {
+            console,
+            id_data,
+            #[cfg(feature = "turbo")]
+            no_lag,
+        })
     }
 
     fn pad_bits(buttons: u32) -> Pad {
@@ -174,6 +233,10 @@ impl Console for Game {
     }
 
     fn about(&self) -> (&'static str, String) {
+        #[cfg(feature = "turbo")]
+        if self.no_lag {
+            return ("System", format!("{} [CPU Speed: No Lag]", self.console.system_summary()));
+        }
         ("System", self.console.system_summary())
     }
 
@@ -219,6 +282,11 @@ impl Console for Game {
                 _ => CdSpeed::Fast,
             };
             self.console.set_settings(s);
+        }
+        #[cfg(feature = "turbo")]
+        if setting == SETTING_CPU_SPEED {
+            self.no_lag = value != 0;
+            Self::apply_turbo(&mut self.console, self.no_lag);
         }
     }
 

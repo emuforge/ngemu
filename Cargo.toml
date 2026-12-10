@@ -1,9 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/*"]
-# An extra has its own workspace and lock file, so that it cannot change what
-# the standard build is made of.
-exclude = ["extras"]
+# The extras that an owner added are members, and the app has them by default
+# (the commandments' "Extras"): a feature of the app leaves each one out.
+members = ["crates/*", "apps/*", "extras/*"]
 
 [workspace.package]
 version = "0.1.0"

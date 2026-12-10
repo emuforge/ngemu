@@ -1364,6 +1364,7 @@ dependencies = [
  "forge-app",
  "forge-disc",
  "ngemu-core",
+ "ngemu-turbo",
 ]
 
 [[package]]
@@ -1408,6 +1409,10 @@ dependencies = [
  "forge-libretro",
  "ngemu",
 ]
+
+[[package]]
+name = "ngemu-turbo"
+version = "0.1.0"
 
 [[package]]
 name = "ngemu-wasm"

@@ -15,11 +15,11 @@ pub mod rtc;
 pub use cartridge::{Board, Cartridge};
 pub use cd::CdHardware;
 pub use console::{
-    AUDIO_SAMPLE_RATE, CdSpeed, Console, FRAME_RATE, M68K_CYCLES_PER_FRAME, M68K_CYCLES_PER_LINE,
-    MASTER_CLOCK_HZ, Media, Region, Settings, SystemMode,
+    AUDIO_SAMPLE_RATE, CdSpeed, Console, FRAME_RATE, HardwareLimits, M68K_CYCLES_PER_FRAME,
+    M68K_CYCLES_PER_LINE, MASTER_CLOCK_HZ, Media, Region, Settings, SystemMode,
 };
 pub use input::Pad;
-pub use ng_video::{SCREEN_HEIGHT, SCREEN_WIDTH};
+pub use ng_video::{MAX_SPRITES, MAX_SPRITES_PER_LINE, SCREEN_HEIGHT, SCREEN_WIDTH};
 
 #[cfg(test)]
 mod tests {
