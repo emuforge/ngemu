@@ -391,5 +391,6 @@ pub fn build_cd_bios(region: u8) -> Vec<u8> {
     a.stop(0x2000);
     a.bra("biosf_cdplayer");
 
+    crate::tables::emit_system_tables(&mut a);
     a.finish(CD_BIOS_SIZE)
 }

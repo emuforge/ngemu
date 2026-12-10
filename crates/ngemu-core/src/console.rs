@@ -715,13 +715,7 @@ impl Console {
                                 cd.fix_ram[off..end].copy_from_slice(&data[..end - off]);
                             }
                         }
-                        2 => {
-                            let base = usize::from(bank & 3) * 0x10_0000 + off;
-                            let end = (base + data.len()).min(cd.spr_ram.len());
-                            if base < end {
-                                cd.spr_ram[base..end].copy_from_slice(&data[..end - base]);
-                            }
-                        }
+                        2 => cd.write_spr_bytes(bank, dst, &data),
                         3 => {
                             let end = (off + data.len()).min(cd.z80_ram.len());
                             if off < end {

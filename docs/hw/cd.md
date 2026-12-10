@@ -11,7 +11,11 @@ backup RAM (`crates/ngemu-core/src/cd.rs`).
 - **`$E00000–$EFFFFF`:** 1 MiB upload window mapped to SPR DRAM (4 MiB in four
   1 MiB banks via `$FF01A1`), PCM DRAM (1 MiB in two 512 KiB banks via
   `$FF01A3`), Z80 DRAM (64 KiB), or FIX DRAM (128 KiB), selected by
-  `REG_TRANSAREA` (`$FF0105`).
+  `REG_TRANSAREA` (`$FF0105`). Neo Geo CD `.SPR` files and Sprite DRAM store
+  each 8-pixel row's bitplanes in `[bp1, bp0, bp3, bp2]` order (16-bit
+  byte-swapped relative to cartridge C-ROM `[bp0, bp1, bp2, bp3]`); `CdHardware`
+  XORs Sprite DRAM offsets by `1` on upload/readback so LSPC2 decodes standard
+  bitplane order directly.
 - **`$800000–$803FFF` (odd bytes):** 8 KiB internal battery-backed save RAM.
 - **`$FF0000–$FF01FF`:** Neo Geo CD system control registers:
   - `$FF0004` / `$FF000E`: CD IRQ mask and pending/acknowledge. The Neo Geo CD

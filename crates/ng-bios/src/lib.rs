@@ -11,6 +11,7 @@ pub mod cd;
 pub mod mvs_aes;
 pub mod sfix;
 pub mod sm1;
+mod tables;
 
 pub use cd::{CD_BIOS_SIZE, build_cd_bios, cd_svc};
 pub use mvs_aes::{MVS_AES_BIOS_SIZE, build_mvs_aes_bios};
@@ -74,5 +75,32 @@ mod tests {
         // KOF '98 reads $C04200+ for its startup PRNG table; tail must not be constant 0xFF.
         assert!(a[0x4200..0x4300].iter().any(|&x| x != 0xFF));
         assert!(a[0x4200..0x4300].iter().any(|&x| x != 0x00));
+    }
+
+    #[test]
+    fn bios_roms_populate_documented_system_rom_math_tables() {
+        for rom in [build_mvs_aes_bios(true, 1), build_cd_bios(1)] {
+            // $C02000: 64x64 atan2 table (0..=64)
+            assert_eq!(rom[0x2000], 64); // dx=0, dy=0
+            assert_eq!(rom[0x2001], 0); // dx=1, dy=0 -> 0 deg
+            assert_eq!(rom[0x2000 + 63 * 64], 64); // dx=0, dy=63 -> 90 deg
+            assert_eq!(rom[0x2000 + 63 * 64 + 63], 32); // dx=63, dy=63 -> 45 deg
+
+            // $C03000: 64x64 Euclidean distance table (0..=89)
+            assert_eq!(rom[0x3000], 0);
+            assert_eq!(rom[0x3000 + 63], 63);
+            assert_eq!(rom[0x3000 + 3 * 64 + 4], 5); // 3-4-5 right triangle
+            assert_eq!(rom[0x3000 + 63 * 64 + 63], 89);
+
+            // $C04000: 256-word unsigned half-sine table with 0x0001 peak sentinel
+            let sin_word =
+                |i: usize| u16::from_be_bytes([rom[0x4000 + i * 2], rom[0x4001 + i * 2]]);
+            assert_eq!(sin_word(0), 0x0000);
+            assert_eq!(sin_word(32), 0xB505); // round(sin(pi/4) * 65536)
+            assert_eq!(sin_word(64), 0x0001); // 1.0 peak sentinel
+            assert_eq!(sin_word(128), 0x0000);
+            assert_eq!(sin_word(192), 0x0001);
+            assert_eq!(sin_word(32), sin_word(160)); // symmetric second half
+        }
     }
 }

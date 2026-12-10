@@ -190,10 +190,15 @@ impl CdHardware {
     }
 
     /// Read from the `$E00000–$EFFFFF` DRAM upload window.
+    ///
+    /// Neo Geo CD sprite DRAM stores bitplanes in `[bp1, bp0, bp3, bp2]` byte
+    /// order (`wiki.neogeodev.org`, "Sprite graphics format"), whereas LSPC2
+    /// expects `[bp0, bp1, bp2, bp3]`. XORing sprite DRAM addresses by `1`
+    /// keeps both 68k uploads/readbacks and LSPC2 rendering exact.
     pub fn read_upload_byte(&self, off: u32) -> u8 {
         let o = (off as usize) & 0xF_FFFF;
         match self.upload_zone {
-            0 => self.spr_ram[usize::from(self.spr_bank & 3) * 0x10_0000 + o],
+            0 => self.spr_ram[(usize::from(self.spr_bank & 3) * 0x10_0000 + o) ^ 1],
             1 => self.pcm_ram[usize::from(self.pcm_bank & 1) * 0x8_0000 + ((o >> 1) & 0x7_FFFF)],
             4 => self.z80_ram[(o >> 1) & 0xFFFF],
             5 => self.fix_ram[o & 0x1_FFFF],
@@ -205,7 +210,7 @@ impl CdHardware {
     pub fn write_upload_byte(&mut self, off: u32, val: u8) {
         let o = (off as usize) & 0xF_FFFF;
         match self.upload_zone {
-            0 => self.spr_ram[usize::from(self.spr_bank & 3) * 0x10_0000 + o] = val,
+            0 => self.spr_ram[(usize::from(self.spr_bank & 3) * 0x10_0000 + o) ^ 1] = val,
             1 => {
                 if o & 1 != 0 {
                     self.pcm_ram
@@ -270,11 +275,7 @@ impl CdHardware {
                 }
             }
             "SPR" => {
-                let base = usize::from(bank & 3) * 0x10_0000 + off;
-                let end = (base + data.len()).min(self.spr_ram.len());
-                if base < end {
-                    self.spr_ram[base..end].copy_from_slice(&data[..end - base]);
-                }
+                self.write_spr_bytes(bank, offset, &data);
             }
             "PCM" => {
                 let base = usize::from(bank & 1) * 0x8_0000 + off;
@@ -307,6 +308,13 @@ impl CdHardware {
             }
         }
         Ok(())
+    }
+
+    /// Write Neo Geo CD `.SPR` bytes into Sprite DRAM, swapping each 16-bit
+    /// byte pair (`[bp1, bp0, bp3, bp2]` → `[bp0, bp1, bp2, bp3]`).
+    pub fn write_spr_bytes(&mut self, bank: u8, offset: u32, data: &[u8]) {
+        let base = usize::from(bank & 3) * 0x10_0000 + offset as usize;
+        write_spr_swapped(&mut self.spr_ram, base, data);
     }
 
     /// Apply a Neo Geo CD `.PAT` sound sample table patch to Z80 RAM.
@@ -584,6 +592,18 @@ pub fn read_iso_file(disc: &mut Disc, filename: &str) -> Option<Vec<u8>> {
     None
 }
 
+/// Write Neo Geo CD `.SPR` bytes into Sprite DRAM at `base`, swapping each
+/// 16-bit pair (`[bp1, bp0, bp3, bp2]` → `[bp0, bp1, bp2, bp3]`) so LSPC2 sees
+/// standard cartridge C-ROM bitplane order.
+pub(crate) fn write_spr_swapped(spr_ram: &mut [u8], base: usize, data: &[u8]) {
+    for (i, &b) in data.iter().enumerate() {
+        let dst = (base + i) ^ 1;
+        if dst < spr_ram.len() {
+            spr_ram[dst] = b;
+        }
+    }
+}
+
 /// Apply 10-byte Neo Geo CD `.PAT` records to `z80_ram` (stopping at `zaddr == 0`).
 pub(crate) fn patch_z80_ram_from_pat(z80_ram: &mut [u8], data: &[u8], bank: u8, offset: u32) {
     let pcm_offset_words = ((usize::from(bank & 1) * 0x8_0000 + offset as usize) >> 8) as u16;
@@ -642,5 +662,14 @@ mod tests {
         assert_eq!(u16::from_le_bytes([z80[0x0202], z80[0x0203]]), 0x082F);
         assert_eq!(u16::from_le_bytes([z80[0x0205], z80[0x0206]]), 0x0840);
         assert_eq!(u16::from_le_bytes([z80[0x0207], z80[0x0208]]), 0x084F);
+    }
+
+    #[test]
+    fn spr_upload_swaps_bitplane_byte_pairs_to_lspc2_order() {
+        let mut spr_ram = vec![0u8; 16];
+        // Neo Geo CD .SPR stores [bp1, bp0, bp3, bp2] per 8-pixel row.
+        let cd_row = [0xB1, 0xB0, 0xB3, 0xB2];
+        write_spr_swapped(&mut spr_ram, 4, &cd_row);
+        assert_eq!(&spr_ram[4..8], &[0xB0, 0xB1, 0xB2, 0xB3]);
     }
 }

@@ -38,10 +38,19 @@ Mapped at `$C00000–$C1FFFF` (128 KiB):
   `$D00034`) and P2 (`$10FDB1` vs `$D00035`) on MVS, clearing any player's
   request byte when insufficient credits remain; `CREDIT_DOWN` performs BCD
   subtraction (`SBCD`) with SRAM unlock/lock.
-- **ROM tail entropy:** Unused tail bytes of the 128 KiB / 512 KiB built-in
-  BIOS images are filled with a deterministic `xorshift32` sequence rather than
-  constant `0xFF`, because titles such as *The King of Fighters '98* read
-  `$C04200+` as a startup PRNG table and loop if all bytes are identical.
+- **System ROM lookup tables (`crates/ng-bios/src/tables.rs`):** Both the
+  MVS/AES and Neo Geo CD built-in BIOS images emit the publicly documented
+  `wiki.neogeodev.org` System ROM tables from standard mathematics:
+  - `$C02000–$C02FFF`: 64 × 64 2D `atan2(dy, dx)` table (`0..=64`, where `64` =
+    90° and `32` = 45°), indexed by `dy * 64 + dx`.
+  - `$C03000–$C03FFF`: 64 × 64 2D Euclidean distance table `round(hypot(dx, dy))`
+    (`0..=89`), indexed by `dy * 64 + dx`.
+  - `$C04000–$C041FF`: 256-word unsigned half-sine table (`SIN_DATA`, two
+    identical 128-word halves in 0.16 fixed point with the `0x0001` overflow
+    sentinel at peaks 64 and 192).
+  - `$C04200–$C043FF`: 512-byte deterministic `xorshift32` entropy table
+    (`RND_DATA`), with the remaining unused ROM tail filled deterministically as
+    well (used by titles such as *Soccer Brawl* and *The King of Fighters '98*).
 
 ## Neo Geo CD / CDZ 68000 BIOS (`crates/ng-bios/src/cd.rs`)
 

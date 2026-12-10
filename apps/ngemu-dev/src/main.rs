@@ -58,6 +58,7 @@ struct CommonOpts {
     detail: usize,
     only: Option<u32>,
     mem: Option<(u32, usize)>,
+    state: Option<String>,
 }
 
 fn parse_opts(args: &[String]) -> Result<CommonOpts, String> {
@@ -72,6 +73,7 @@ fn parse_opts(args: &[String]) -> Result<CommonOpts, String> {
         detail: 10,
         only: None,
         mem: None,
+        state: None,
     };
     let mut i = 0;
     while i < args.len() {
@@ -136,6 +138,10 @@ fn parse_opts(args: &[String]) -> Result<CommonOpts, String> {
                 let len = l.parse::<usize>().map_err(|_| "invalid --mem len")?;
                 opts.mem = Some((addr, len));
             }
+            "--state" => {
+                i += 1;
+                opts.state = Some(args.get(i).ok_or("--state requires a path")?.clone());
+            }
             arg if arg.starts_with('-') => return Err(format!("unknown flag: {arg}")),
             path => opts.game = path.to_string(),
         }
@@ -170,6 +176,24 @@ fn load_console(opts: &CommonOpts) -> Result<Console, String> {
     } else {
         let bytes = fs::read(path).map_err(|e| format!("failed to read {}: {e}", opts.game))?;
         console.load_cartridge(&bytes)?;
+    }
+    if let Some(state_path) = &opts.state {
+        let bytes =
+            fs::read(state_path).map_err(|e| format!("failed to read state {state_path}: {e}"))?;
+        let payload = forge_state::unpack(&bytes, "ngemu", console.title_id()).or_else(|_| {
+            // forge-app stores states under the SHA-1 of Console::data(), which is the parent dir name.
+            let dir_id = Path::new(state_path)
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("");
+            forge_state::unpack(&bytes, "ngemu", dir_id)
+        })?;
+        let mut io = StateIo::load(payload.to_vec());
+        console.state(&mut io);
+        if let Some(why) = io.failed() {
+            return Err(format!("savestate load failed: {why}"));
+        }
     }
     Ok(console)
 }

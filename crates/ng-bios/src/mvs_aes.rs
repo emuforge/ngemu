@@ -548,5 +548,6 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.pop_regs(0x0080); // Restore D7
     a.rts();
 
+    crate::tables::emit_system_tables(&mut a);
     a.finish(MVS_AES_BIOS_SIZE)
 }

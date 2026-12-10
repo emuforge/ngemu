@@ -430,3 +430,22 @@ fn pc_relative_indexed_ea_and_chk_and_trap_work() {
     assert_eq!(cpu.pc, 0x3400);
     assert_eq!(bus.read_long_at(cpu.ssp as usize + 2), 0x040A);
 }
+
+#[test]
+fn extension_word_fetches_do_not_double_count_instruction_cycles() {
+    // Verify MC68000 Table 8-1..8-12 cycle totals for instructions with extension words:
+    //   MOVE.W #$1234, D0         (0x303C, 0x1234)         -> 8 cycles (4 + 4)
+    //   MOVE.W #$5678, ($2000).L  (0x33FC, 0x5678, 0, 2000)-> 20 cycles (4 + 4 + 12)
+    //   ADDI.W #1, 4(A0)          (0x0668, 0x0001, 0x0004) -> 20 cycles (12 + 8)
+    //   DBRA D1, -2               (0x51C9, 0xFFFE)         -> 10 cycles when taken
+    let (mut cpu, mut bus) = setup_cpu(&[
+        0x303C, 0x1234, 0x33FC, 0x5678, 0x0000, 0x2000, 0x0668, 0x0001, 0x0004, 0x51C9, 0xFFFE,
+    ]);
+    cpu.set_a(0, 0x2000);
+    cpu.d[1] = 2;
+
+    assert_eq!(cpu.step(&mut bus), 8);
+    assert_eq!(cpu.step(&mut bus), 20);
+    assert_eq!(cpu.step(&mut bus), 20);
+    assert_eq!(cpu.step(&mut bus), 10);
+}

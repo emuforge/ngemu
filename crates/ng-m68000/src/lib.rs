@@ -585,7 +585,13 @@ impl Cpu {
         }
         let a = self.pc & 0x00FF_FFFE;
         let w = bus.fetch_word(a, self.cycles);
-        self.cycles += 4 + bus.wait_cycles(a, self.cycles);
+        // Extension-word fetch cycles are already included in each instruction's
+        // MC68000 Table 8-1..8-14 base/EA timing; only external bus wait states
+        // are added here.
+        let wait = bus.wait_cycles(a, self.cycles);
+        if wait != 0 {
+            self.cycles = self.cycles.wrapping_add(wait);
+        }
         self.pc = self.pc.wrapping_add(2);
         Ok(w)
     }
