@@ -81,6 +81,13 @@ pub trait Bus {
     /// Read a big-endian 16-bit word from an even 24-bit address at CPU cycle `at`.
     fn read_word(&mut self, addr: u32, at: u64) -> u16;
 
+    /// Fetch an instruction/extension word from program space at CPU cycle `at`.
+    /// Defaults to [`Bus::read_word`]; machines that distinguish program fetches
+    /// from data reads (e.g. `forge-firmware` boundary watching) may override it.
+    fn fetch_word(&mut self, addr: u32, at: u64) -> u16 {
+        self.read_word(addr, at)
+    }
+
     /// Write a byte to a 24-bit address at CPU cycle `at`.
     fn write_byte(&mut self, addr: u32, val: u8, at: u64);
 
@@ -576,7 +583,9 @@ impl Cpu {
                 ir: self.current_ir,
             });
         }
-        let w = self.bus_read_word_raw(bus, self.pc);
+        let a = self.pc & 0x00FF_FFFE;
+        let w = bus.fetch_word(a, self.cycles);
+        self.cycles += 4 + bus.wait_cycles(a, self.cycles);
         self.pc = self.pc.wrapping_add(2);
         Ok(w)
     }

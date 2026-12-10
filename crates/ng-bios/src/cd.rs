@@ -134,6 +134,7 @@ pub fn build_cd_bios(region: u8) -> Vec<u8> {
     a.push_all();
     a.move_w_imm_abs(0x0004, 0x003C_000C); // Ack VBlank IRQ
     a.move_b_imm_abs(0x00, 0x0030_0001); // Kick watchdog
+    a.move_b_imm_abs(0x01, 0x0010_F6D9); // CDDA / CD drive ready flag
     a.jsr_label("cd_sys_io");
     a.pop_all();
     a.rte();
@@ -172,19 +173,25 @@ pub fn build_cd_bios(region: u8) -> Vec<u8> {
     a.move_b_imm_abs(0x00, 0x0010_FD80); // BIOS_SYSTEM_MODE
     a.move_b_imm_abs(0x00, 0x0010_FD82); // Non-MVS
     a.move_b_imm_abs(region.min(2), 0x0010_FD83); // Region
-    a.move_l_imm_abs(0x0010_F500, 0x0010_FDBE);
+    a.move_b_imm_abs(0x01, 0x0010_FD94); // P1STATUS = normal controller
+    a.move_b_imm_abs(0x01, 0x0010_FD9A); // P2STATUS = normal controller
+    a.move_b_imm_abs(0x01, 0x0010_F6D9); // CDDA / CD drive ready flag
+    a.move_l_imm_abs(0x0010_FF00, 0x0010_FDBE); // BIOS_MESS_POINT = BIOS_MESS_BUFFER
+    a.clr_b_abs(0x0010_FDC2); // BIOS_MESS_BUSY = 0
 
     // Enable video layers and release Z80 via Neo Geo CD registers.
-    a.move_b_imm_abs(0x01, 0x00FF_0111); // Video enable
-    a.move_b_imm_abs(0x01, 0x00FF_0115); // Sprites enable
-    a.move_b_imm_abs(0x01, 0x00FF_0119); // Fix enable
+    a.move_b_imm_abs(0x00, 0x00FF_0111); // REG_DISBLSPR = 0 (enable sprites)
+    a.move_b_imm_abs(0x00, 0x00FF_0115); // REG_DISBLFIX = 0 (enable fix)
+    a.move_b_imm_abs(0x01, 0x00FF_0119); // REG_ENVIDEO  = 1 (enable video)
+    a.move_b_imm_abs(0x00, 0x003A_001B); // REG_CRTFIX (use game FIX RAM)
     a.move_b_imm_abs(0x00, 0x003A_0013); // Switch vectors to PRG DRAM ($000000)
 
     // Invoke built-in CD IPL loader (loads IPL.TXT files into DRAM and populates $000000..).
     a.move_w_imm_d(cd_svc::BOOT_IPL, 7);
     a.trap(15);
 
-    // Copy game soft DIPs ($000116 + region*4) into $10FD84..$10FD93.
+    // Copy game soft DIPs ($000116 + region*4) into $10FD84..$10FD93:
+    // 6 special bytes raw + 10 standard option bytes shifted right by 4.
     let dip_ptr_addr: u32 = match region.min(2) {
         0 => 0x0000_0116,
         1 => 0x0000_011A,
@@ -194,26 +201,36 @@ pub fn build_cd_bios(region: u8) -> Vec<u8> {
     a.addq_l_a(8, 0);
     a.addq_l_a(8, 0);
     a.lea_abs(0x0010_FD84, 1);
-    a.move_w_imm_d(15, 0);
-    a.label("cd_copy_dip");
+    a.move_w_imm_d(5, 0);
+    a.label("cd_copy_dip_special");
     a.move_b_post_post(0, 1);
-    a.dbra(0, "cd_copy_dip");
+    a.dbra(0, "cd_copy_dip_special");
+    a.move_w_imm_d(9, 0);
+    a.label("cd_copy_dip_std");
+    a.move_b_post_d(0, 1);
+    a.lsr_b_imm_d(4, 1);
+    a.move_b_d_post(1, 1);
+    a.dbra(0, "cd_copy_dip_std");
 
     // Start game USER ($000122) with request 0 (Init).
     a.move_b_imm_abs(0x00, 0x0010_FDAE);
     a.move_b_imm_abs(0x00, 0x0010_FDAF);
-    a.move_b_imm_abs(0x80, 0x0010_FD80);
+    a.move_b_imm_abs(0x00, 0x0010_FD80); // BIOS owns VBlank until game sets bit 7
+    a.move_w_imm_abs(0x0007, 0x003C_000C);
     a.move_imm_sr(0x2000);
     a.jmp_abs(0x0000_0122);
 
     // SYSTEM_RETURN on CD
     a.label("cd_sys_return");
+    a.move_imm_sr(0x2700);
     a.move_b_imm_abs(0x00, 0x0030_0001);
     a.lea_abs(0x0010_F300, 7);
     a.move_b_imm_abs(0x02, 0x0010_FDAE);
     a.move_b_imm_abs(0x01, 0x0010_FDAF);
-    a.move_b_imm_abs(0x80, 0x0010_FD80);
-    a.move_imm_sr(0x2000);
+    a.move_b_imm_abs(0x80, 0x0010_FD80); // Hand VBlank to game for Demo/Title
+    a.move_b_imm_abs(0x01, 0x0010_F6D9); // CDDA / CD drive ready flag
+    a.move_w_imm_abs(0x0007, 0x003C_000C);
+    a.move_imm_sr(0x2700); // Enter USER(2) with IRQs masked; game enables IRQs once ready
     a.jmp_abs(0x0000_0122);
 
     // SYSTEM_IO on CD (polls P1/P2 controllers & Start/Select).
@@ -278,41 +295,50 @@ pub fn build_cd_bios(region: u8) -> Vec<u8> {
     a.move_b_imm_abs(0x00, 0x0010_FDC6);
     a.rts();
 
-    // FIX_CLEAR & LSP_1st
+    // FIX_CLEAR & LSP_1st (fast register-indirect VRAM writes)
     a.label("cd_fix_clear");
-    a.push_regs(0x8000);
+    a.push_regs(0xC080); // Save D0, D1, A0
+    a.clr_b_abs(0x0010_FCEF);
+    a.lea_abs(0x003C_0002, 0);
     a.move_w_imm_abs(0x7000, 0x003C_0000);
     a.move_w_imm_abs(0x0001, 0x003C_0004);
+    a.move_w_imm_d(0x00FF, 1);
     a.move_w_imm_d(1279, 0);
     a.label("cd_fix_loop");
-    a.move_w_imm_abs(0x00FF, 0x003C_0002);
+    a.move_w_d_ind(1, 0);
     a.dbra(0, "cd_fix_loop");
-    a.pop_regs(0x0001);
+    a.pop_regs(0x0103);
     a.rts();
 
     a.label("cd_lsp_1st");
-    a.push_regs(0x8000);
+    a.push_regs(0xC080); // Save D0, D1, A0
+    a.lea_abs(0x003C_0002, 0);
     a.move_w_imm_abs(0x8000, 0x003C_0000);
     a.move_w_imm_abs(0x0001, 0x003C_0004);
+    a.move_w_imm_d(0x0FFF, 1);
     a.move_w_imm_d(0x01FF, 0);
     a.label("cd_lsp2");
-    a.move_w_imm_abs(0x0FFF, 0x003C_0002);
+    a.move_w_d_ind(1, 0);
     a.dbra(0, "cd_lsp2");
     a.move_w_imm_abs(0x8200, 0x003C_0000);
+    a.moveq(0, 1);
     a.move_w_imm_d(0x01FF, 0);
     a.label("cd_lsp3");
-    a.move_w_imm_abs(0x0000, 0x003C_0002);
+    a.move_w_d_ind(1, 0);
     a.dbra(0, "cd_lsp3");
     a.move_w_imm_abs(0x8400, 0x003C_0000);
     a.move_w_imm_d(0x01FF, 0);
     a.label("cd_lsp4");
-    a.move_w_imm_abs(0x0000, 0x003C_0002);
+    a.move_w_d_ind(1, 0);
     a.dbra(0, "cd_lsp4");
-    a.pop_regs(0x0001);
+    a.pop_regs(0x0103);
     a.rts();
 
     a.label("cd_mess_out");
-    a.move_l_imm_abs(0x0010_F500, 0x0010_FDBE);
+    a.tst_b_abs(0x0010_FDC2);
+    a.bne("cd_mess_done");
+    a.move_l_imm_abs(0x0010_FF00, 0x0010_FDBE);
+    a.label("cd_mess_done");
     a.rts();
 
     // Neo Geo CD BIOSF_* service wrappers

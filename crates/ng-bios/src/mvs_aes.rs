@@ -138,43 +138,87 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.move_b_imm_abs(0x00, 0x0010_FD80); // BIOS_SYSTEM_MODE = BIOS owns VBlank during init
     a.move_b_imm_abs(if is_mvs { 0x01 } else { 0x00 }, 0x0010_FD82); // BIOS_MVS_FLAG
     a.move_b_imm_abs(region.min(2), 0x0010_FD83); // BIOS_COUNTRY_CODE
-    // Default credits on MVS so player can press Start or insert coins: 0 initially on MVS
-    // (Free play / coin insert via Select or Coin1 adds credits), 0 on AES.
     a.move_b_imm_abs(0x00, 0x0010_FD81); // BIOS_1P_MODE / misc
-    a.move_b_imm_abs(0x00, 0x00D0_0034); // MVS P1 credits (BCD)
-    a.move_b_imm_abs(0x00, 0x00D0_0035); // MVS P2 credits (BCD)
+    a.move_b_imm_abs(0x01, 0x0010_FD94); // P1STATUS = normal controller (set once at boot)
+    a.move_b_imm_abs(0x01, 0x0010_FD9A); // P2STATUS = normal controller (set once at boot)
 
     // Switch to cartridge vectors ($3A0013) and cartridge FIX/M1 ($3A001B).
     a.move_b_imm_abs(0x00, 0x003A_001B); // REG_CRTFIX (cart S-ROM + M1 ROM)
     a.move_b_imm_abs(0x00, 0x003A_0013); // REG_SWPROM (cart vectors at $000000)
 
     // Copy cartridge soft DIP defaults from header ($000116 + region*4) into $10FD84..$10FD93.
+    // Table layout: 16-byte title, 6 bytes special DIPs (2 timers + 2 counters, copied raw),
+    // and 10 bytes standard option DIPs where each ROM byte is `(default << 4) | count`
+    // and BIOS RAM stores only the default choice (`byte >> 4`).
     let dip_ptr_addr: u32 = match region.min(2) {
         0 => 0x0000_0116, // Japan
         1 => 0x0000_011A, // USA
         _ => 0x0000_011E, // Europe
     };
     a.move_l_abs_a(dip_ptr_addr, 0);
-    // Soft DIP table starts with 16-byte game title, followed by 16 bytes of DIP defaults.
     a.addq_l_a(8, 0);
     a.addq_l_a(8, 0);
     a.lea_abs(0x0010_FD84, 1);
-    a.move_w_imm_d(15, 0);
-    a.label("copy_dip_loop");
+    a.move_w_imm_d(5, 0);
+    a.label("copy_dip_special");
     a.move_b_post_post(0, 1);
-    a.dbra(0, "copy_dip_loop");
+    a.dbra(0, "copy_dip_special");
+    a.move_w_imm_d(9, 0);
+    a.label("copy_dip_std");
+    a.move_b_post_d(0, 1);
+    a.lsr_b_imm_d(4, 1);
+    a.move_b_d_post(1, 1);
+    a.dbra(0, "copy_dip_std");
 
     // Send sound command $03 (reset) to cartridge Z80 driver.
     a.move_b_imm_abs(0x03, 0x0032_0000);
 
-    // Initialize MESS_OUT buffer pointer ($10FDBE) to $10F500 and mark not busy.
-    a.move_l_imm_abs(0x0010_F500, 0x0010_FDBE);
-    a.clr_b_abs(0x0010_FDBA);
+    // Initialize MESS_OUT buffer pointer ($10FDBE) to BIOS_MESS_BUFFER ($10FF00)
+    // and clear BIOS_MESS_BUSY ($10FDC2).
+    a.move_l_imm_abs(0x0010_FF00, 0x0010_FDBE);
+    a.clr_b_abs(0x0010_FDC2);
+
+    // On MVS, check Backup RAM slot 0 NGH ($D00124) against cartridge NGH ($000108).
+    // On cold boot they differ: record the cartridge NGH in Backup RAM, lock SRAM,
+    // and run USER(0) (Init). If USER(0) triggers a hardware watchdog reset (as
+    // 1995-2000 SNK titles do to verify real MVS watchdog hardware), on the warm
+    // boot $D00124 already matches $000108 and BIOS proceeds directly to USER(2).
+    if is_mvs {
+        a.move_w_abs_d(0x0000_0108, 0); // Cartridge NGH ID
+        a.move_w_abs_d(0x00D0_0124, 1); // Recorded slot 0 NGH ID in MVS Backup RAM
+        a.cmp_w_d_d(0, 1);
+        a.beq("mvs_warm_boot");
+        // Cold boot: initialize MVS slot 0 entry and credits, then lock SRAM.
+        a.move_b_imm_abs(0x00, 0x003A_001D); // REG_SRAMUNLOCK
+        a.move_b_imm_abs(0x00, 0x00D0_0034); // MVS P1 credits (BCD)
+        a.move_b_imm_abs(0x00, 0x00D0_0035); // MVS P2 credits (BCD)
+        a.move_b_imm_abs(0x00, 0x00D0_0108); // Current slot index = 0
+        a.move_w_d_abs(0, 0x00D0_0124); // Slot 0 NGH ID
+        a.move_w_imm_abs(0x0000, 0x00D0_0126); // Slot 0 save slot index = 0
+        a.move_b_imm_abs(0x00, 0x003A_000D); // REG_SRAMLOCK
+        a.bra("boot_user_init");
+
+        a.label("mvs_warm_boot");
+        a.move_b_imm_abs(0x00, 0x003A_000D); // REG_SRAMLOCK
+        a.move_b_imm_abs(0x02, 0x0010_FDAE); // BIOS_USER_REQUEST = 2 (Demo)
+        a.move_b_imm_abs(0x01, 0x0010_FDAF); // BIOS_USER_MODE = 1 (Title/Demo)
+        a.move_b_imm_abs(0x80, 0x0010_FD80); // Hand VBlank to game for Demo/Title
+        a.move_b_imm_abs(0x00, 0x0030_0001); // Kick watchdog right before entering game
+        a.move_w_imm_abs(0x0007, 0x003C_000C);
+        a.move_imm_sr(0x2700); // Enter USER(2) with IRQs masked; game enables IRQs once ready
+        a.jmp_abs(0x0000_0122);
+    }
 
     // Step 1: Call cartridge USER ($000122) with BIOS_USER_REQUEST = 0 (Initialize).
+    // BIOS_SYSTEM_MODE ($10FD80) stays $00 so BIOS handles VBlank during init
+    // (without kicking the watchdog), while IRQs are enabled ($2000) for titles
+    // whose USER(0) waits on VBlank (e.g. Blazing Star, Bang Bead, Flip Shot).
+    a.label("boot_user_init");
     a.move_b_imm_abs(0x00, 0x0010_FDAE); // BIOS_USER_REQUEST = 0 (Init)
     a.move_b_imm_abs(0x00, 0x0010_FDAF); // BIOS_USER_MODE = 0 (Init)
-    a.move_b_imm_abs(0x80, 0x0010_FD80); // Hand VBlank to game
+    a.move_b_imm_abs(0x00, 0x0010_FD80); // BIOS owns VBlank until game sets bit 7
+    a.move_b_imm_abs(0x00, 0x0030_0001); // Kick watchdog right before USER(0)
+    a.move_w_imm_abs(0x0007, 0x003C_000C); // Acknowledge any IRQs latched during RAM clear
     a.move_imm_sr(0x2000); // Enable interrupts
     a.jmp_abs(0x0000_0122); // Jump to cartridge USER (returns via SYSTEM_RETURN)
 
@@ -183,6 +227,7 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     // Cycles: 0 (Init) -> 2 (Demo/Attract) -> 2 (loop Demo/Title).
     // -------------------------------------------------------------------------
     a.label("sys_return");
+    a.move_imm_sr(0x2700); // Mask IRQs while transitioning modes
     a.move_b_imm_abs(0x00, 0x0030_0001); // Kick watchdog
     a.lea_abs(0x0010_F300, 7); // Reset stack pointer
     a.move_b_abs_d(0x0010_FDAE, 0); // Read previous BIOS_USER_REQUEST
@@ -191,25 +236,33 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     // Finished Init (0) -> start Demo/Title (2).
     a.move_b_imm_abs(0x02, 0x0010_FDAE); // BIOS_USER_REQUEST = 2 (Demo)
     a.move_b_imm_abs(0x01, 0x0010_FDAF); // BIOS_USER_MODE = 1 (Title/Demo)
-    a.move_b_imm_abs(0x80, 0x0010_FD80); // Game owns VBlank
-    a.move_imm_sr(0x2000);
+    a.move_b_imm_abs(0x80, 0x0010_FD80); // Hand VBlank to game for Demo/Title
+    a.move_w_imm_abs(0x0007, 0x003C_000C);
+    a.move_imm_sr(0x2700); // Enter USER(2) with IRQs masked; game enables IRQs once ready
     a.jmp_abs(0x0000_0122);
 
     a.label("sys_ret_not_init");
     // After Demo/Game ends, re-enter Demo (2).
     a.move_b_imm_abs(0x02, 0x0010_FDAE);
     a.move_b_imm_abs(0x01, 0x0010_FDAF);
-    a.move_b_imm_abs(0x80, 0x0010_FD80);
-    a.move_imm_sr(0x2000);
+    a.move_b_imm_abs(0x80, 0x0010_FD80); // Hand VBlank to game for Demo/Title
+    a.move_w_imm_abs(0x0007, 0x003C_000C);
+    a.move_imm_sr(0x2700);
     a.jmp_abs(0x0000_0122);
 
     // -------------------------------------------------------------------------
     // SYSTEM_INT1 ($C00438): VBlank interrupt service routine.
+    // Kick the watchdog during Demo/Game (BIOS_USER_REQUEST != 0), but NOT
+    // during USER(0) Init where 1995-2000 MVS titles deliberately omit kicks
+    // to verify real MVS hardware watchdog resets.
     // -------------------------------------------------------------------------
     a.label("sys_int1");
     a.push_all();
     a.move_w_imm_abs(0x0004, 0x003C_000C); // Acknowledge VBlank IRQ
+    a.tst_b_abs(0x0010_FDAE); // BIOS_USER_REQUEST
+    a.beq("sys_int1_no_kick");
     a.move_b_imm_abs(0x00, 0x0030_0001); // Kick watchdog
+    a.label("sys_int1_no_kick");
     a.jsr_label("sys_io");
     a.pop_all();
     a.rte();
@@ -226,7 +279,7 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.label("sys_io");
     a.push_regs(0xE0C0); // Save D0-D2, A0-A1
 
-    // --- Player 1 ($300000 -> $10FD94..$10FD99) ---
+    // --- Player 1 ($300000 -> $10FD95..$10FD98) ---
     a.move_b_abs_d(0x0030_0000, 0); // REG_P1CNT (active-low)
     a.not_b_d(0); // Invert to active-high
     a.move_b_abs_d(0x0010_FD96, 1); // Old P1CURRENT
@@ -237,9 +290,8 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.and_b_d_d(0, 2); // Rising edges = new & ~old
     a.move_b_d_abs(2, 0x0010_FD97); // Store P1CHANGE
     a.move_b_d_abs(2, 0x0010_FD98); // Store P1REPEAT (edge pulse)
-    a.move_b_imm_abs(0x01, 0x0010_FD94); // P1STATUS = normal controller
 
-    // --- Player 2 ($340000 -> $10FD9A..$10FD9F) ---
+    // --- Player 2 ($340000 -> $10FD9B..$10FD9E) ---
     a.move_b_abs_d(0x0034_0000, 0); // REG_P2CNT (active-low)
     a.not_b_d(0);
     a.move_b_abs_d(0x0010_FD9C, 1); // Old P2CURRENT
@@ -250,7 +302,6 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.and_b_d_d(0, 2);
     a.move_b_d_abs(2, 0x0010_FD9D); // Store P2CHANGE
     a.move_b_d_abs(2, 0x0010_FD9E); // Store P2REPEAT
-    a.move_b_imm_abs(0x01, 0x0010_FD9A); // P2STATUS = normal controller
 
     // --- Start / Select ($380000 bits 3..0, active-low -> $10FDAC/$10FDAD) ---
     a.move_b_abs_d(0x0038_0000, 0); // REG_STATUS_B
@@ -271,23 +322,41 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.move_b_abs_d(0x0032_0001, 0); // REG_STATUS_A
     a.not_b_d(0);
     a.andi_b_d(0x03, 0); // Coin 1 (bit 0) / Coin 2 (bit 1)
-    a.move_b_abs_d(0x0010_FE80, 1); // Previous coin state (in BIOS work RAM)
-    a.move_b_d_abs(0, 0x0010_FE80);
+    a.move_b_abs_d(0x0010_FEF0, 1); // Previous coin state (in BIOS scratch RAM, away from $10FE80 BIOS_DEVMODE)
+    a.move_b_d_abs(0, 0x0010_FEF0);
     a.move_b_d_d(1, 2);
     a.not_b_d(2);
     a.and_b_d_d(0, 2); // Coin rising edges
     a.beq("sys_io_check_start");
 
-    // Coin 1 or Coin 2 inserted: increment MVS credits in $D00034 (BCD, capped at 99)
-    // and call cartridge COIN_SOUND ($000134).
+    // Coin 1 or Coin 2 inserted: temporarily unlock MVS SRAM, BCD-increment credits
+    // in $D00034/$D00035 (capped at 99), re-lock SRAM, and call cartridge COIN_SOUND ($000134).
     a.btst_imm_d(0, 2);
     a.beq("sys_io_coin2");
-    a.addq_b_abs(1, 0x00D0_0034);
+    a.move_b_abs_d(0x00D0_0034, 0);
+    a.cmpi_b_d(0x99, 0);
+    a.beq("sys_io_coin1_snd");
+    a.moveq(1, 1);
+    a.andi_ccr(0x00); // Clear X before ABCD
+    a.abcd_d_d(1, 0);
+    a.move_b_imm_abs(0x00, 0x003A_001D); // REG_SRAMUNLOCK
+    a.move_b_d_abs(0, 0x00D0_0034);
+    a.move_b_imm_abs(0x00, 0x003A_000D); // REG_SRAMLOCK
+    a.label("sys_io_coin1_snd");
     a.jsr_abs(0x0000_0134); // COIN_SOUND
     a.label("sys_io_coin2");
     a.btst_imm_d(1, 2);
     a.beq("sys_io_check_start");
-    a.addq_b_abs(1, 0x00D0_0035);
+    a.move_b_abs_d(0x00D0_0035, 0);
+    a.cmpi_b_d(0x99, 0);
+    a.beq("sys_io_coin2_snd");
+    a.moveq(1, 1);
+    a.andi_ccr(0x00);
+    a.abcd_d_d(1, 0);
+    a.move_b_imm_abs(0x00, 0x003A_001D); // REG_SRAMUNLOCK
+    a.move_b_d_abs(0, 0x00D0_0035);
+    a.move_b_imm_abs(0x00, 0x003A_000D); // REG_SRAMLOCK
+    a.label("sys_io_coin2_snd");
     a.jsr_abs(0x0000_0134);
 
     // --- Start button handling during Demo/Title ($10FDAF == 1) ---
@@ -315,15 +384,17 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.rts();
 
     // -------------------------------------------------------------------------
-    // CREDIT_CHECK ($C00450): Check if players have enough credits.
-    // On AES (or free play), always succeed (leave BIOS_CREDIT_DEC1..4 unchanged).
-    // On MVS, clear BIOS_CREDIT_DECx if player credits < requested.
+    // CREDIT_CHECK ($C00450): Check if players 1 & 2 have enough credits.
+    // Verified via forge-firmware boundary watching on 2020bb, mslug, and aof:
+    // on MVS, both BIOS_CREDIT_DEC1 ($10FDB0) and BIOS_CREDIT_DEC2 ($10FDB1)
+    // must be cleared when the player has insufficient credits in $D00034/$D00035.
+    // On AES (or free play), leave BIOS_CREDIT_DEC1..4 unchanged.
     // -------------------------------------------------------------------------
     a.label("credit_check");
     a.tst_b_abs(0x0010_FD82);
     a.beq("credit_ok");
-    // Check P1 credits ($D00034) >= $10FDB0; if 0 credits, zero $10FDB0.
-    a.push_regs(0xC000); // D0-D1
+    a.push_regs(0xC000); // Save D0-D1
+    // P1: $D00034 vs $10FDB0
     a.move_b_abs_d(0x00D0_0034, 0);
     a.move_b_abs_d(0x0010_FDB0, 1);
     a.tst_b_d(1);
@@ -331,15 +402,56 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.tst_b_d(0);
     a.bne("cc_p2");
     a.clr_b_abs(0x0010_FDB0);
+    // P2: $D00035 vs $10FDB1
     a.label("cc_p2");
+    a.move_b_abs_d(0x00D0_0035, 0);
+    a.move_b_abs_d(0x0010_FDB1, 1);
+    a.tst_b_d(1);
+    a.beq("cc_done");
+    a.tst_b_d(0);
+    a.bne("cc_done");
+    a.clr_b_abs(0x0010_FDB1);
+    a.label("cc_done");
     a.pop_regs(0x0003);
     a.label("credit_ok");
     a.rts();
 
     // -------------------------------------------------------------------------
-    // CREDIT_DOWN ($C00456): Deduct credits on MVS if present.
+    // CREDIT_DOWN ($C00456): BCD-deduct BIOS_CREDIT_DEC1 ($10FDB0) and
+    // BIOS_CREDIT_DEC2 ($10FDB1) from MVS credits ($D00034/$D00035).
     // -------------------------------------------------------------------------
     a.label("credit_down");
+    a.tst_b_abs(0x0010_FD82);
+    a.beq("cd_ret");
+    a.push_regs(0xC000); // Save D0-D1
+    a.move_b_imm_abs(0x00, 0x003A_001D); // REG_SRAMUNLOCK
+    // P1
+    a.move_b_abs_d(0x0010_FDB0, 1);
+    a.tst_b_d(1);
+    a.beq("cd_p2");
+    a.move_b_abs_d(0x00D0_0034, 0);
+    a.andi_ccr(0x00); // Clear X before SBCD
+    a.sbcd_d_d(1, 0);
+    a.bcc_cc("cd_p1_store");
+    a.moveq(0, 0); // Floor at 0 if underflow
+    a.label("cd_p1_store");
+    a.move_b_d_abs(0, 0x00D0_0034);
+    // P2
+    a.label("cd_p2");
+    a.move_b_abs_d(0x0010_FDB1, 1);
+    a.tst_b_d(1);
+    a.beq("cd_done");
+    a.move_b_abs_d(0x00D0_0035, 0);
+    a.andi_ccr(0x00);
+    a.sbcd_d_d(1, 0);
+    a.bcc_cc("cd_p2_store");
+    a.moveq(0, 0);
+    a.label("cd_p2_store");
+    a.move_b_d_abs(0, 0x00D0_0035);
+    a.label("cd_done");
+    a.move_b_imm_abs(0x00, 0x003A_000D); // REG_SRAMLOCK
+    a.pop_regs(0x0003);
+    a.label("cd_ret");
     a.rts();
 
     // -------------------------------------------------------------------------
@@ -375,16 +487,21 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
 
     // -------------------------------------------------------------------------
     // FIX_CLEAR ($C004C2): Fill VRAM fix map ($7000..$74FF) with blank tile $00FF.
+    // Uses `MOVE.W D1, (A0)` in the inner loop to stay well within a fraction
+    // of a frame (matching real hardware timing).
     // -------------------------------------------------------------------------
     a.label("fix_clear");
-    a.push_regs(0x8000); // Save D0
+    a.push_regs(0xC080); // Save D0, D1, A0
+    a.clr_b_abs(0x0010_FCEF);
+    a.lea_abs(0x003C_0002, 0); // A0 = REG_VRAMRW
     a.move_w_imm_abs(0x7000, 0x003C_0000); // REG_VRAMADDR = $7000
     a.move_w_imm_abs(0x0001, 0x003C_0004); // REG_VRAMMOD = 1
+    a.move_w_imm_d(0x00FF, 1); // Blank tile
     a.move_w_imm_d(1279, 0); // 40 * 32 - 1
     a.label("fix_clear_loop");
-    a.move_w_imm_abs(0x00FF, 0x003C_0002); // Blank tile
+    a.move_w_d_ind(1, 0);
     a.dbra(0, "fix_clear_loop");
-    a.pop_regs(0x0001);
+    a.pop_regs(0x0103); // Restore D0, D1, A0
     a.rts();
 
     // -------------------------------------------------------------------------
@@ -392,33 +509,40 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     // and SCB4 ($8400..$85FF) so no stray sprites are active.
     // -------------------------------------------------------------------------
     a.label("lsp_1st");
-    a.push_regs(0x8000); // Save D0
+    a.push_regs(0xC080); // Save D0, D1, A0
+    a.lea_abs(0x003C_0002, 0); // A0 = REG_VRAMRW
     a.move_w_imm_abs(0x8000, 0x003C_0000); // SCB2
     a.move_w_imm_abs(0x0001, 0x003C_0004); // mod = 1
+    a.move_w_imm_d(0x0FFF, 1); // Full scale
     a.move_w_imm_d(0x01FF, 0);
     a.label("lsp_scb2");
-    a.move_w_imm_abs(0x0FFF, 0x003C_0002); // Full scale
+    a.move_w_d_ind(1, 0);
     a.dbra(0, "lsp_scb2");
 
     a.move_w_imm_abs(0x8200, 0x003C_0000); // SCB3
+    a.moveq(0, 1); // Height = 0 (disabled)
     a.move_w_imm_d(0x01FF, 0);
     a.label("lsp_scb3");
-    a.move_w_imm_abs(0x0000, 0x003C_0002); // Height = 0 (disabled)
+    a.move_w_d_ind(1, 0);
     a.dbra(0, "lsp_scb3");
 
     a.move_w_imm_abs(0x8400, 0x003C_0000); // SCB4
     a.move_w_imm_d(0x01FF, 0);
     a.label("lsp_scb4");
-    a.move_w_imm_abs(0x0000, 0x003C_0002); // X = 0
+    a.move_w_d_ind(1, 0);
     a.dbra(0, "lsp_scb4");
-    a.pop_regs(0x0001);
+    a.pop_regs(0x0103); // Restore D0, D1, A0
     a.rts();
 
     // -------------------------------------------------------------------------
-    // MESS_OUT ($C004CE): Stub (reset buffer pointer cleanly).
+    // MESS_OUT ($C004CE): Reset BIOS_MESS_POINT ($10FDBE) to BIOS_MESS_BUFFER
+    // ($10FF00) when not busy ($10FDC2 == 0).
     // -------------------------------------------------------------------------
     a.label("mess_out");
-    a.move_l_imm_abs(0x0010_F500, 0x0010_FDBE);
+    a.tst_b_abs(0x0010_FDC2); // BIOS_MESS_BUSY
+    a.bne("mess_out_done");
+    a.move_l_imm_abs(0x0010_FF00, 0x0010_FDBE);
+    a.label("mess_out_done");
     a.rts();
 
     a.finish(MVS_AES_BIOS_SIZE)

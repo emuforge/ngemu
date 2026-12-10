@@ -461,9 +461,10 @@ impl Console {
         if !self.is_cd() && self.watchdog_armed {
             self.watchdog_frames = self.watchdog_frames.saturating_add(1);
             if self.watchdog_frames >= 8 {
-                // Hardware watchdog timeout resets the 68000.
+                // Hardware watchdog timeout resets the 68000 and P-ROM bank register.
                 self.watchdog_frames = 0;
                 self.bios_vectors = true;
+                self.p_bank_offset = 0x10_0000;
                 let mut cpu = std::mem::take(&mut self.m68k);
                 {
                     let mut bus = M68kView { console: self };
@@ -605,12 +606,17 @@ impl Console {
                 self.lspc.fix_enabled = true;
             }
             cd_svc::UPLOAD => {
-                // Upload parameters live in BIOS work RAM ($10F688..$10F693):
-                // $10F688 = source ptr, $10F68C = dest offset, $10F690 = length, $10F694 = zone.
-                let src = self.peek_long_68k(0x10_F688);
-                let dst = self.peek_long_68k(0x10_F68C);
-                let len = self.peek_long_68k(0x10_F690).min(0x40_0000);
-                let zone = self.peek_byte_68k(0x10_F694);
+                // Neo Geo CD BIOSF_UPLOAD parameters (wiki.neogeodev.org "BIOS RAM locations"):
+                //   $10FEDA BIOS_UPZONE (0=PRG, 1=FIX, 2=SPR, 3=Z80, 4=PCM, 5=PAT, 7=OBJ)
+                //   $10FEDB BIOS_UPBANK (bank number)
+                //   $10FEF4 BIOS_UPDEST (destination offset)
+                //   $10FEF8 BIOS_UPSRC  (source 68k address)
+                //   $10FEFC BIOS_UPSIZE (byte length)
+                let zone = self.peek_byte_68k(0x10_FEDA);
+                let bank = self.peek_byte_68k(0x10_FEDB);
+                let dst = self.peek_long_68k(0x10_FEF4);
+                let src = self.peek_long_68k(0x10_FEF8);
+                let len = self.peek_long_68k(0x10_FEFC).min(0x40_0000);
                 let mut data = vec![0u8; len as usize];
                 for (i, slot) in data.iter_mut().enumerate() {
                     *slot = self.peek_byte_68k(src.wrapping_add(i as u32));
@@ -618,7 +624,7 @@ impl Console {
                 if let Media::Cd(cd) = &mut self.media {
                     let off = dst as usize;
                     match zone {
-                        0 => {
+                        0 | 7 => {
                             let end = (off + data.len()).min(cd.prg_ram.len());
                             if off < end {
                                 cd.prg_ram[off..end].copy_from_slice(&data[..end - off]);
@@ -631,9 +637,10 @@ impl Console {
                             }
                         }
                         2 => {
-                            let end = (off + data.len()).min(cd.spr_ram.len());
-                            if off < end {
-                                cd.spr_ram[off..end].copy_from_slice(&data[..end - off]);
+                            let base = usize::from(bank & 3) * 0x10_0000 + off;
+                            let end = (base + data.len()).min(cd.spr_ram.len());
+                            if base < end {
+                                cd.spr_ram[base..end].copy_from_slice(&data[..end - base]);
                             }
                         }
                         3 => {
@@ -643,11 +650,13 @@ impl Console {
                             }
                         }
                         4 => {
-                            let end = (off + data.len()).min(cd.pcm_ram.len());
-                            if off < end {
-                                cd.pcm_ram[off..end].copy_from_slice(&data[..end - off]);
+                            let base = usize::from(bank & 1) * 0x8_0000 + off;
+                            let end = (base + data.len()).min(cd.pcm_ram.len());
+                            if base < end {
+                                cd.pcm_ram[base..end].copy_from_slice(&data[..end - base]);
                             }
                         }
+                        5 => cd.apply_pat(&data, bank, dst),
                         _ => {}
                     }
                 }
@@ -657,6 +666,11 @@ impl Console {
     }
 
     /// Parse a Neo Geo CD `BIOSF_LOADFILE` entry list starting at `addr`.
+    ///
+    /// Each entry is: null-terminated 8.3 filename, immediately followed by a
+    /// 1-byte bank number, then an optional 1-byte pad to align to an even
+    /// address, then a big-endian 32-bit destination offset. Terminated by a
+    /// `0x00` or `0xFF` first byte.
     fn read_cd_file_list(&self, mut addr: u32) -> Vec<(String, u8, u32)> {
         let mut out = Vec::new();
         for _ in 0..64 {
@@ -676,17 +690,18 @@ impl Console {
                     name.push(b as char);
                 }
             }
-            // Align to even address after null-terminated filename; next byte = bank,
-            // followed by 32-bit offset.
+            // Bank byte immediately follows the NUL terminator, THEN align to
+            // an even address before reading the big-endian 32-bit offset.
+            let bank = self.peek_byte_68k(p);
+            p += 1;
             if p & 1 != 0 {
                 p += 1;
             }
-            let bank = self.peek_byte_68k(p);
-            let offset = self.peek_long_68k(p + 2);
+            let offset = self.peek_long_68k(p);
             if !name.is_empty() {
                 out.push((name, bank, offset));
             }
-            addr = p + 6;
+            addr = p + 4;
         }
         out
     }
@@ -751,11 +766,7 @@ impl Console {
     fn read_bios_byte(&mut self, off: u32) -> u8 {
         let b = self.read_bios_byte_raw(off);
         if self.record_bios_reads {
-            let addr = 0x00C0_0000 + off;
-            // Record data reads (skip instruction fetches at/near current PC).
-            if addr != self.m68k.pc && addr != self.m68k.pc.wrapping_add(1) {
-                self.bios_reads.push(addr);
-            }
+            self.bios_reads.push(0x00C0_0000 + off);
         }
         b
     }
@@ -841,9 +852,9 @@ impl Console {
             0x100 => u16::from(cd.cdc_reg),
             0x102 => u16::from(cd.cdc_regs[usize::from(cd.cdc_reg & 0xF)]),
             0x104 => u16::from(cd.upload_zone),
-            0x110 => u16::from(self.lspc.video_enabled),
-            0x114 => u16::from(self.lspc.sprites_enabled),
-            0x118 => u16::from(self.lspc.fix_enabled),
+            0x110 => u16::from(!self.lspc.sprites_enabled),
+            0x114 => u16::from(!self.lspc.fix_enabled),
+            0x118 => u16::from(self.lspc.video_enabled),
             0x11C => 0x0000, // CD tray closed, disc present
             0x160 => u16::from(cd.cdd_status[usize::from(cd.cdd_idx % 10)]),
             0x182 => u16::from(!cd.z80_reset),
@@ -856,9 +867,13 @@ impl Console {
     fn write_cd_reg_word(&mut self, addr: u32, val: u16) {
         let reg = addr & 0x1FE;
         match reg {
-            0x110 => self.lspc.video_enabled = (val & 1) != 0,
-            0x114 => self.lspc.sprites_enabled = (val & 1) != 0,
-            0x118 => self.lspc.fix_enabled = (val & 1) != 0,
+            // Neo Geo CD video control registers (wiki.neogeodev.org):
+            //   $FF0111 REG_DISBLSPR: 1 = disable sprites, 0 = enable sprites
+            //   $FF0115 REG_DISBLFIX: 1 = disable fix, 0 = enable fix
+            //   $FF0119 REG_ENVIDEO:  1 = enable video, 0 = disable video
+            0x110 => self.lspc.sprites_enabled = (val & 1) == 0,
+            0x114 => self.lspc.fix_enabled = (val & 1) == 0,
+            0x118 => self.lspc.video_enabled = (val & 1) != 0,
             0x060 => {
                 let trigger = (val & 0x0040) != 0;
                 if let Media::Cd(cd) = &mut self.media {
@@ -1058,6 +1073,18 @@ impl M68kBus for M68kView<'_> {
         }
     }
 
+    fn fetch_word(&mut self, addr: u32, at: u64) -> u16 {
+        let a = addr & 0x00FF_FFFE;
+        if (0xC00000..=0xCFFFFF).contains(&a) {
+            let off = a - 0xC00000;
+            let hi = self.console.read_bios_byte_raw(off);
+            let lo = self.console.read_bios_byte_raw(off.wrapping_add(1));
+            u16::from_be_bytes([hi, lo])
+        } else {
+            self.read_word(a, at)
+        }
+    }
+
     fn write_byte(&mut self, addr: u32, val: u8, _at: u64) {
         let a = addr & 0x00FF_FFFF;
         match a {
@@ -1213,17 +1240,20 @@ impl M68kBus for M68kView<'_> {
 
     fn ipl(&mut self, _at: u64) -> u8 {
         if self.console.is_cd() {
-            // Neo Geo CD: IPL 3 = CD drive, IPL 2 = VBlank, IPL 1 = CD decoder.
-            if let Media::Cd(cd) = &self.console.media {
-                if (cd.irq_pending & 0x10) != 0 && (cd.irq_mask & 0x10) != 0 {
-                    return 3;
-                }
-                if self.console.lspc.vblank_irq_pending {
-                    return 2;
-                }
-                if (cd.irq_pending & 0x20) != 0 && (cd.irq_mask & 0x20) != 0 {
-                    return 1;
-                }
+            // Neo Geo CD (NEO-GRC vectored IRQ controller):
+            //   IPL 3 = LSPC2 Timer (vector 25 / $000064)
+            //   IPL 2 = CD Decoder / Drive IRQs (vectors 21..23 / $000054..$00005C)
+            //   IPL 1 = LSPC2 VBlank (vector 26 / $000068)
+            if self.console.lspc.timer_irq_pending {
+                return 3;
+            }
+            if let Media::Cd(cd) = &self.console.media
+                && (cd.irq_pending & cd.irq_mask & 0x38) != 0
+            {
+                return 2;
+            }
+            if self.console.lspc.vblank_irq_pending {
+                return 1;
             }
             0
         } else {
@@ -1237,6 +1267,30 @@ impl M68kBus for M68kView<'_> {
             } else {
                 0
             }
+        }
+    }
+
+    fn acknowledge_interrupt(&mut self, level: u8, _at: u64) -> Option<u8> {
+        if self.console.is_cd() {
+            match level {
+                1 => Some(26), // VBlank -> $000068
+                3 => Some(25), // LSPC2 Timer -> $000064
+                2 => {
+                    if let Media::Cd(cd) = &self.console.media {
+                        let active = cd.irq_pending & cd.irq_mask;
+                        if (active & 0x20) != 0 {
+                            return Some(21); // CD decoder -> $000054
+                        }
+                        if (active & 0x10) != 0 {
+                            return Some(22); // CD drive -> $000058
+                        }
+                    }
+                    Some(23)
+                }
+                _ => None,
+            }
+        } else {
+            None
         }
     }
 
@@ -1401,5 +1455,48 @@ impl Stateful for Console {
                 self.audio_out.clear();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cd_loadfile_list_reads_bank_immediately_after_nul_then_aligns_offset() {
+        let mut c = Console::new();
+        // Entry 1: "DEMO.PRG\0" (9 bytes, odd) -> bank at +9 (odd), offset at +10 (even, no pad).
+        // Entry 2: "DEMO1.PRG\0" (10 bytes, even) -> bank at +10 (even), pad at +11, offset at +12.
+        let list: &[u8] = &[
+            b'D', b'E', b'M', b'O', b'.', b'P', b'R', b'G', 0x00, 0x02, 0x00, 0x18, 0x00, 0x00,
+            b'D', b'E', b'M', b'O', b'1', b'.', b'P', b'R', b'G', 0x00, 0x01, 0x00, 0x00, 0x1A,
+            0x80, 0x00, 0x00, 0xFF,
+        ];
+        c.work_ram[0x0100..0x0100 + list.len()].copy_from_slice(list);
+        let parsed = c.read_cd_file_list(0x0010_0100);
+        assert_eq!(
+            parsed,
+            vec![
+                ("DEMO.PRG".to_string(), 2, 0x0018_0000),
+                ("DEMO1.PRG".to_string(), 1, 0x001A_8000),
+            ]
+        );
+    }
+
+    #[test]
+    fn cd_video_control_registers_follow_active_low_disable_and_active_high_enable() {
+        let mut c = Console::new();
+        c.write_cd_reg_word(0x00FF_0110, 1); // REG_DISBLSPR = 1 -> sprites off
+        assert!(!c.lspc.sprites_enabled);
+        c.write_cd_reg_word(0x00FF_0110, 0); // REG_DISBLSPR = 0 -> sprites on
+        assert!(c.lspc.sprites_enabled);
+        c.write_cd_reg_word(0x00FF_0114, 1); // REG_DISBLFIX = 1 -> fix off
+        assert!(!c.lspc.fix_enabled);
+        c.write_cd_reg_word(0x00FF_0114, 0); // REG_DISBLFIX = 0 -> fix on
+        assert!(c.lspc.fix_enabled);
+        c.write_cd_reg_word(0x00FF_0118, 0); // REG_ENVIDEO = 0 -> video off
+        assert!(!c.lspc.video_enabled);
+        c.write_cd_reg_word(0x00FF_0118, 1); // REG_ENVIDEO = 1 -> video on
+        assert!(c.lspc.video_enabled);
     }
 }

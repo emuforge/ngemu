@@ -22,6 +22,7 @@ fn main() {
     let res = match args[0].as_str() {
         "run" => cmd_run(&args[1..]),
         "calls" => cmd_calls(&args[1..]),
+        "inspect" => cmd_inspect(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
         "reload" => cmd_reload(&args[1..]),
         #[cfg(feature = "firmware")]
@@ -56,6 +57,7 @@ struct CommonOpts {
     game: String,
     detail: usize,
     only: Option<u32>,
+    mem: Option<(u32, usize)>,
 }
 
 fn parse_opts(args: &[String]) -> Result<CommonOpts, String> {
@@ -69,6 +71,7 @@ fn parse_opts(args: &[String]) -> Result<CommonOpts, String> {
         game: String::new(),
         detail: 10,
         only: None,
+        mem: None,
     };
     let mut i = 0;
     while i < args.len() {
@@ -123,6 +126,15 @@ fn parse_opts(args: &[String]) -> Result<CommonOpts, String> {
                 let s = args.get(i).ok_or("--only requires a hex address")?;
                 let clean = s.trim_start_matches("0x").trim_start_matches('$');
                 opts.only = Some(u32::from_str_radix(clean, 16).map_err(|_| "invalid --only")?);
+            }
+            "--mem" => {
+                i += 1;
+                let s = args.get(i).ok_or("--mem requires ADDR:LEN")?;
+                let (a, l) = s.split_once(':').ok_or("--mem requires ADDR:LEN")?;
+                let addr = u32::from_str_radix(a.trim_start_matches("0x"), 16)
+                    .map_err(|_| "invalid --mem addr")?;
+                let len = l.parse::<usize>().map_err(|_| "invalid --mem len")?;
+                opts.mem = Some((addr, len));
             }
             arg if arg.starts_with('-') => return Err(format!("unknown flag: {arg}")),
             path => opts.game = path.to_string(),
@@ -239,6 +251,127 @@ fn cmd_calls(args: &[String]) -> Result<(), String> {
     println!("BIOS entries from game code over {} frames:", opts.frames);
     for ((entry, from), n) in counts {
         println!("  entry={entry:#08X} from={from:#08X} count={n}");
+    }
+    Ok(())
+}
+
+fn cmd_inspect(args: &[String]) -> Result<(), String> {
+    let opts = parse_opts(args)?;
+    let mut console = load_console(&opts)?;
+    let mut ring = [(0u32, 0u16, 0u32); 32];
+    let mut ring_idx = 0usize;
+    let mut first_exc = false;
+
+    for f in 0..opts.frames {
+        let mut p1 = Pad::default();
+        if f == 120 {
+            p1.0 |= Pad::COIN;
+        } else if f == 180 {
+            p1.0 |= Pad::START;
+        }
+        let end = console.begin_frame([p1, Pad::default()]);
+        while console.m68k.cycles() < end {
+            let pc = console.m68k.pc;
+            let op = console.peek_word_68k(pc);
+            let sp = console.m68k.a(7);
+            ring[ring_idx % ring.len()] = (pc, op, sp);
+            ring_idx += 1;
+            console.step_m68k(f + 1 == opts.frames, false);
+            let next_pc = console.m68k.pc;
+            let hit_only = opts.only.is_some_and(|target| next_pc == target);
+            if !first_exc
+                && (hit_only
+                    || next_pc == 0xC0_0408
+                    || next_pc == 0xC0_040E
+                    || next_pc == 0xC0_0414)
+            {
+                first_exc = true;
+                println!(
+                    "STOP/EXCEPTION at frame {f}: jumped to {next_pc:#08X} (sr={:#06X})",
+                    console.m68k.sr
+                );
+                println!("Last {} instructions:", ring.len());
+                let start = ring_idx.saturating_sub(ring.len());
+                for i in start..ring_idx {
+                    let (p, o, s) = ring[i % ring.len()];
+                    println!("  pc={p:#08X} op={o:#06X} sp={s:#08X}");
+                }
+                println!("Regs: D={:08X?} A={:08X?}", console.m68k.d, console.m68k.a);
+                break;
+            }
+        }
+        console.end_frame();
+        if first_exc {
+            break;
+        }
+    }
+
+    println!(
+        "End state: pc={:#08X} sr={:#06X} p_bank={:#X} bios_vec={} use_bios_fix={}",
+        console.m68k.pc,
+        console.m68k.sr,
+        console.p_bank_offset,
+        console.bios_vectors,
+        console.lspc.use_bios_fix
+    );
+    println!("D={:08X?}", console.m68k.d);
+    println!("A={:08X?}", console.m68k.a);
+    println!(
+        "BIOS RAM: MODE={:#04X} MVS={:#04X} REG={:#04X} REQ={:#04X} UMODE={:#04X} DIP={:02X?}",
+        console.peek_byte_68k(0x10_FD80),
+        console.peek_byte_68k(0x10_FD82),
+        console.peek_byte_68k(0x10_FD83),
+        console.peek_byte_68k(0x10_FDAE),
+        console.peek_byte_68k(0x10_FDAF),
+        &console.work_ram[0xFD84..0xFD94]
+    );
+    if let Some((addr, len)) = opts.mem
+        && !(0x00C0_0000..0x00D0_0000).contains(&addr)
+    {
+        let mut bytes = Vec::with_capacity(len.min(512));
+        for i in 0..len.min(512) {
+            bytes.push(console.peek_byte_68k(addr.wrapping_add(i as u32)));
+        }
+        println!("MEM {addr:#08X} ({} bytes):", bytes.len());
+        for (row, chunk) in bytes.chunks(16).enumerate() {
+            let a = addr.wrapping_add((row * 16) as u32);
+            let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02X}")).collect();
+            let asc: String = chunk
+                .iter()
+                .map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '.' })
+                .collect();
+            println!("  {a:06X}: {:<47}  |{asc}|", hex.join(" "));
+        }
+    }
+    // Print active sprites (SCB2/SCB3/SCB4 + first 8 SCB1 tiles)
+    let mut shown = 0;
+    for s in 0..381usize {
+        let scb2 = console.lspc.vram_high[s];
+        let scb3 = console.lspc.vram_high[0x200 + s];
+        let scb4 = console.lspc.vram_high[0x400 + s];
+        let sticky = (scb3 & 0x40) != 0;
+        let h = scb3 & 0x3F;
+        if h > 0 || sticky {
+            let mut tiles = Vec::new();
+            for t in 0..8usize {
+                let w0 = console.lspc.vram_low[s * 64 + t * 2];
+                let w1 = console.lspc.vram_low[s * 64 + t * 2 + 1];
+                let tn = usize::from(w0) | (usize::from((w1 >> 4) & 0xF) << 16);
+                tiles.push(format!("{tn:#06X}(p{:02X},f{:X})", w1 >> 8, w1 & 0xF));
+            }
+            println!(
+                "  spr {s:3}: scb2={scb2:#06X} scb3={scb3:#06X}(y={},h={},st={}) scb4={scb4:#06X}(x={}) tiles=[{}]",
+                (scb3 >> 7) & 0x1FF,
+                h,
+                u8::from(sticky),
+                (scb4 >> 7) & 0x1FF,
+                tiles.join(", ")
+            );
+            shown += 1;
+            if shown >= 60 {
+                break;
+            }
+        }
     }
     Ok(())
 }

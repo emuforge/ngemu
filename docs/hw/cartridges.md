@@ -9,11 +9,14 @@ implemented in `crates/ngemu-core/src/cartridge.rs`.
 - **MAME `.zip` ROM sets (unencrypted / decrypted):** Classifies `P`, `S`, `M`,
   `V`, and `C` files from standard MAME naming conventions (`*-p1.rom`,
   `*-c1.rom`, `.p1`, `.sp1`, `.s1`, `.m1`, `.v1`, decrypted `*d-*.rom`).
-  - Automatically detects byte-swapped (little-endian) P-ROMs via the
-    `"NEO-GEO\0"` vs `"EN-OEG\0O"` header at `$000100`, and handles 2 MiB P1
-    ROMs whose fixed 1 MiB bank sits in the upper half.
+  - Automatically detects byte-swapped (little-endian) P-ROMs via the 7-byte
+    `"NEO-GEO"` vs `"EN-OEG"+"O"` header at `$000100` (across all header
+    version bytes such as `$00`, `$01`, `$10`), and handles 2 MiB P1 ROMs whose
+    fixed 1 MiB bank sits in the upper half.
   - Interleaves odd/even C-ROM pairs (`c1`+`c2`, `c3`+`c4`, …) into linear
-    128-byte 16×16 sprite tiles (`[bp0, bp1, bp2, bp3]` per 8-pixel row).
+    128-byte 16×16 sprite tiles (`[bp0, bp1, bp2, bp3]` per 8-pixel row), and
+    normalizes 4 MiB (32 Mbit) C-ROM mask dumps wired with `NEO-273` inverted
+    `!C_A20` (pin 47) where tile `$0000` sits in the upper 2 MiB half.
 - **TerraOnion `.neo` single-file images:** Reads the 4 KiB `"NEO"` header
   followed by raw `P`, `S`, `M`, `V1`, `V2`, and pre-interleaved `C` blocks.
 
@@ -22,9 +25,10 @@ implemented in `crates/ngemu-core/src/cartridge.rs`.
 - **Standard bankswitching (`$2FFFF0–$2FFFFF`):** Writes select a 1 MiB P-ROM
   bank mapped at `$200000–$2FFFFF` from the upper P-ROM region (`>= 1 MiB`).
 - **`NEO-PVC` runtime hardware (`$2FE000–$2FFFFF`):** Provides 8 KiB internal
-  RAM, hardware color unpack (`$2FFFE0` → `$2FFFE2–$2FFFE5`) and pack
-  (`$2FFFE8–$2FFFEB` → `$2FFFEC–$2FFFED`), and PVC bank registers
-  (`$2FFFF0–$2FFFF7`).
+  RAM, hardware color unpack (`$2FFFE0` → `$2FFFE2` G, `$2FFFE3` B, `$2FFFE4`
+  D, `$2FFFE5` R) and pack (`$2FFFE8–$2FFFEB` → `$2FFFEC–$2FFFED`), and PVC
+  bank registers (`$2FFFF0–$2FFFF3`, supporting both the `NEO-PVC` address
+  formula and standard 1 MiB bank writes used by decrypted sets).
 - **Title identification:** Deterministic lowercase hex SHA-1 over canonical
   `P`, `S`, `M`, `V`, and `C` buffers so `.zip` and `.neo` representations of
   the same cartridge share one ID.

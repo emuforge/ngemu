@@ -65,4 +65,14 @@ mod tests {
         assert_eq!(sm1[0x0000], 0xF3); // DI
         assert_eq!(sm1[0x0066], 0xF5); // PUSH AF at NMI vector
     }
+
+    #[test]
+    fn mvs_bios_tail_contains_deterministic_non_constant_entropy() {
+        let a = build_mvs_aes_bios(true, 1);
+        let b = build_mvs_aes_bios(true, 1);
+        assert_eq!(a, b);
+        // KOF '98 reads $C04200+ for its startup PRNG table; tail must not be constant 0xFF.
+        assert!(a[0x4200..0x4300].iter().any(|&x| x != 0xFF));
+        assert!(a[0x4200..0x4300].iter().any(|&x| x != 0x00));
+    }
 }

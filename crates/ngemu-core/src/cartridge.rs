@@ -309,26 +309,54 @@ fn normalize_p_part(part: &mut [u8], is_first_p: bool) {
     }
 }
 
-/// Detect byte-swapped (little-endian) P-ROMs using the `"NEO-GEO\0"` header
-/// at `$000100` and convert to big-endian 68000 byte order if needed.
+/// Detect byte-swapped (little-endian) P-ROMs using the `"NEO-GEO"` 7-byte header
+/// at `$000100` (byte 7 is the version byte, `$00`/`$01`/...) and convert to
+/// big-endian 68000 byte order if needed.
 fn normalize_p_rom(p_rom: &mut [u8]) {
-    if p_rom.len() >= 0x108 && &p_rom[0x100..0x108] == b"EN-OEG\0O" {
+    if p_rom.len() >= 0x108 && is_neogeo_magic_swapped(&p_rom[0x100..0x108]) {
         for pair in p_rom.as_chunks_mut::<2>().0 {
             pair.swap(0, 1);
         }
     }
 }
 
+fn is_neogeo_magic_swapped(slice: &[u8]) -> bool {
+    slice.len() >= 8 && &slice[0..6] == b"EN-OEG" && slice[7] == b'O'
+}
+
 fn is_neogeo_magic(slice: &[u8]) -> bool {
-    slice == b"NEO-GEO\0" || slice == b"EN-OEG\0O"
+    (slice.len() >= 7 && &slice[0..7] == b"NEO-GEO") || is_neogeo_magic_swapped(slice)
 }
 
 /// Interleave MAME odd/even C-ROM pairs (`c1`+`c2`, `c3`+`c4`, ...) into linear
 /// 128-byte Neo Geo 16×16 tiles (`[bp0, bp1, bp2, bp3]` per 8-pixel row).
-fn interleave_c_roms(c_parts: Vec<(u32, Vec<u8>)>) -> Vec<u8> {
+///
+/// Handles 4 MiB (32 Mbit) C-ROM mask dumps wired to `NEO-273`'s inverted
+/// `!C_A20` line (pin 47), where each 4 MiB chip's lower and upper 2 MiB halves
+/// are swapped relative to linear tile order (detectable because Neo Geo games
+/// place a blank tile at tile `$0000`, which lands at `$8000` when `C_A20` is
+/// inverted).
+fn interleave_c_roms(mut c_parts: Vec<(u32, Vec<u8>)>) -> Vec<u8> {
     if c_parts.is_empty() {
         return Vec::new();
     }
+    // Check if the cartridge uses inverted C_A20 across its 4 MiB C-ROMs.
+    let invert_a20 = c_parts.len() >= 2
+        && c_parts[0].1.len() == 0x40_0000
+        && c_parts[1].1.len() == 0x40_0000
+        && !(c_parts[0].1[..64].iter().all(|&b| b == 0)
+            && c_parts[1].1[..64].iter().all(|&b| b == 0))
+        && c_parts[0].1[0x20_0000..0x20_0040].iter().all(|&b| b == 0)
+        && c_parts[1].1[0x20_0000..0x20_0040].iter().all(|&b| b == 0);
+    if invert_a20 {
+        for (_, rom) in &mut c_parts {
+            if rom.len() == 0x40_0000 {
+                let (lo, hi) = rom.split_at_mut(0x20_0000);
+                lo.swap_with_slice(hi);
+            }
+        }
+    }
+
     let mut out = Vec::new();
     let mut iter = c_parts.into_iter();
     while let Some((_, odd)) = iter.next() {
@@ -405,25 +433,28 @@ impl PvcState {
 
     fn on_write(&mut self, off: usize) -> Option<usize> {
         match off {
-            // Unpack 16-bit Neo Geo color at $2FFFE0..$2FFFE1 into 4 bytes at $2FFFE2..$2FFFE5.
+            // Unpack 16-bit Neo Geo color at $2FFFE0..$2FFFE1 into:
+            //   $2FFFE2 = 000GGGGg, $2FFFE3 = 000BBBBb
+            //   $2FFFE4 = 0000000D, $2FFFE5 = 000RRRRr
+            // Source: wiki.neogeodev.org "NEO-PVC".
             0x1FE0 | 0x1FE1 => {
                 let c = u16::from_be_bytes([self.ram[0x1FE0], self.ram[0x1FE1]]);
                 let r = (((c >> 8) & 0xF) << 1) | ((c >> 14) & 1);
                 let g = (((c >> 4) & 0xF) << 1) | ((c >> 13) & 1);
                 let b = ((c & 0xF) << 1) | ((c >> 12) & 1);
                 let dark = (c >> 15) & 1;
-                self.ram[0x1FE2] = b as u8;
-                self.ram[0x1FE3] = g as u8;
-                self.ram[0x1FE4] = r as u8;
-                self.ram[0x1FE5] = dark as u8;
+                self.ram[0x1FE2] = g as u8;
+                self.ram[0x1FE3] = b as u8;
+                self.ram[0x1FE4] = dark as u8;
+                self.ram[0x1FE5] = r as u8;
                 None
             }
-            // Pack 4 bytes at $2FFFE8..$2FFFEB into 16-bit Neo Geo color at $2FFFEC..$2FFFED.
+            // Pack $2FFFE8..$2FFFEB (G, B, D, R) into 16-bit Neo Geo color at $2FFFEC..$2FFFED.
             0x1FE8..=0x1FEB => {
-                let b = u16::from(self.ram[0x1FE8] & 0x1F);
-                let g = u16::from(self.ram[0x1FE9] & 0x1F);
-                let r = u16::from(self.ram[0x1FEA] & 0x1F);
-                let dark = u16::from(self.ram[0x1FEB] & 1);
+                let g = u16::from(self.ram[0x1FE8] & 0x1F);
+                let b = u16::from(self.ram[0x1FE9] & 0x1F);
+                let dark = u16::from(self.ram[0x1FEA] & 1);
+                let r = u16::from(self.ram[0x1FEB] & 0x1F);
                 let packed = (dark << 15)
                     | ((r & 1) << 14)
                     | ((g & 1) << 13)
@@ -436,16 +467,22 @@ impl PvcState {
                 self.ram[0x1FED] = lo;
                 None
             }
-            // PVC P-ROM bankswap registers at $2FFFF0..$2FFFF7.
-            0x1FF0..=0x1FF7 => {
-                let b0 = u32::from(self.ram[0x1FF1]);
-                let b1 = u32::from(self.ram[0x1FF3]);
-                let b2 = u32::from(self.ram[0x1FF5]);
-                let b3 = u32::from(self.ram[0x1FF7]);
-                let bank = ((b3 << 16) | (b2 << 8) | b1 | (b0 << 24)) & 0x00FF_FFFF;
-                // Compute byte offset in P-ROM (PVC specifies 64 KiB / byte offset into upper P-ROM).
-                let offset = ((bank & 0xFFFF) as usize) * 0x100 + 0x10_0000;
-                Some(offset)
+            // PVC P-ROM bankswap registers at $2FFFF0..$2FFFF3:
+            //   NEO-PVC: ROM address = (($2FFFF2 << 8) | $2FFFF0_MSB) + $100000
+            //   Decrypted sets writing standard 1 MiB bank index to $2FFFF0 LSB
+            //   with $2FFFF2 == 0 and $2FFFF0 MSB == 0 map to (idx + 1) * $100000.
+            // Source: wiki.neogeodev.org "NEO-PVC".
+            0x1FF0..=0x1FF3 => {
+                if self.ram[0x1FF0] == 0 && self.ram[0x1FF2] == 0 && self.ram[0x1FF3] == 0 {
+                    let idx = usize::from(self.ram[0x1FF1]);
+                    Some((idx + 1) * 0x10_0000)
+                } else {
+                    let bank = (u32::from(self.ram[0x1FF2]) << 16)
+                        | (u32::from(self.ram[0x1FF3]) << 8)
+                        | u32::from(self.ram[0x1FF0]);
+                    let offset = (bank as usize & !1) + 0x10_0000;
+                    Some(offset)
+                }
             }
             _ => None,
         }
@@ -471,14 +508,48 @@ mod tests {
     fn pvc_unpack_and_pack_roundtrips_16bit_neo_color() {
         let mut pvc = PvcState::new();
         pvc.write_word(0x1FE0, 0xD3A7);
-        let b = pvc.read_byte(0x1FE2);
-        let g = pvc.read_byte(0x1FE3);
-        let r = pvc.read_byte(0x1FE4);
-        let d = pvc.read_byte(0x1FE5);
-        pvc.write_byte(0x1FE8, b);
-        pvc.write_byte(0x1FE9, g);
-        pvc.write_byte(0x1FEA, r);
-        pvc.write_byte(0x1FEB, d);
+        let g = pvc.read_byte(0x1FE2);
+        let b = pvc.read_byte(0x1FE3);
+        let d = pvc.read_byte(0x1FE4);
+        let r = pvc.read_byte(0x1FE5);
+        pvc.write_byte(0x1FE8, g);
+        pvc.write_byte(0x1FE9, b);
+        pvc.write_byte(0x1FEA, d);
+        pvc.write_byte(0x1FEB, r);
         assert_eq!(pvc.read_word(0x1FEC), 0xD3A7);
+    }
+
+    #[test]
+    fn pvc_bankswitch_handles_pvc_formula_and_standard_bank_index() {
+        let mut pvc = PvcState::new();
+        // Standard decrypted 1 MiB bank index in $2FFFF0 LSB when upper bytes are zero.
+        assert_eq!(pvc.write_word(0x1FF0, 0x0003), Some(0x40_0000));
+        // NEO-PVC bank formula: (($2FFFF2 << 8) | $2FFFF0_MSB) + $100000.
+        pvc.write_word(0x1FF2, 0x1000);
+        assert_eq!(pvc.write_word(0x1FF0, 0x0000), Some(0x10_0000 + 0x0010_0000));
+    }
+
+    #[test]
+    fn normalize_p_rom_byte_swaps_regardless_of_header_version_byte() {
+        let mut rom = vec![0u8; 0x200];
+        // Byte-swapped "NEO-GEO\x01" header ("EN-OEG\x01O"):
+        rom[0x100..0x108].copy_from_slice(b"EN-OEG\x01O");
+        normalize_p_rom(&mut rom);
+        assert_eq!(&rom[0x100..0x108], b"NEO-GEO\x01");
+    }
+
+    #[test]
+    fn interleave_c_roms_swaps_halves_when_neo_273_a20_is_inverted() {
+        // Two 4 MiB C-ROMs (8 MiB pair) with tile 0 non-zero and tile $8000 zero
+        // (characteristic of NEO-273 inverted !C_A20 mask dumps).
+        let mut c1 = vec![0u8; 0x40_0000];
+        let mut c2 = vec![0u8; 0x40_0000];
+        c1[0] = 0xAA; // Non-zero in lower 2 MiB (tile $0000 before swap)
+        c2[0] = 0x55;
+        let out = interleave_c_roms(vec![(1, c1), (2, c2)]);
+        assert_eq!(out.len(), 0x80_0000);
+        // After swapping 2 MiB halves per ROM, tile $0000 is blank and tile $8000 carries the data.
+        assert!(out[0..128].iter().all(|&b| b == 0));
+        assert!(out[0x40_0000..0x40_0080].iter().any(|&b| b != 0));
     }
 }

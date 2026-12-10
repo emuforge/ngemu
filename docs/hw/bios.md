@@ -18,21 +18,40 @@ Mapped at `$C00000–$C1FFFF` (128 KiB):
 - **Boot sequence:** Clears work RAM and palette RAM, initializes LSPC2
   (`FIX_CLEAR`, `LSP_1st`), switches to cartridge vectors (`$3A0013`) and
   cartridge FIX/M1 (`$3A001B`), copies regional soft DIP defaults from the
-  cartridge header into `$10FD84–$10FD93`, resets the Z80 sound driver (`$03`),
-  and invokes cartridge `USER` (`$000122`) with `BIOS_USER_REQUEST = 0` (Init)
-  followed by `2` (Demo/Title) on `SYSTEM_RETURN`.
+  cartridge header into `$10FD84–$10FD93` (first 6 special bytes raw, remaining
+  10 option bytes shifted right by 4 to extract the default choice), resets the
+  Z80 sound driver (`$03`), and invokes cartridge `USER` (`$000122`) with
+  `BIOS_USER_REQUEST = 0` (Init, `$10FD80 = $00`, IRQs enabled, watchdog not
+  kicked by `SYSTEM_INT1` so MVS watchdog checks reset cleanly) followed by `2`
+  (Demo/Title, `$10FD80 = $80`, `SR = $2700` until the game unmasks interrupts)
+  on `SYSTEM_RETURN` or MVS warm boot (when Backup RAM slot 0 NGH at `$D00124`
+  already matches cartridge `$000108`).
 - **Input and coins (`SYSTEM_IO`):** Polls `REG_P1CNT`, `REG_P2CNT`,
-  `REG_STATUS_B`, and MVS `REG_STATUS_A` coins, updating `$10FD94–$10FDAD`,
-  calling `COIN_SOUND` (`$000134`) on coin insertion, and dispatching
-  `PLAYER_START` (`$000128`) on Start press in Title/Demo mode.
+  `REG_STATUS_B`, and MVS `REG_STATUS_A` coins, updating `$10FD95–$10FDAD`
+  (leaving `P1STATUS`/`P2STATUS` at `$10FD94`/`$10FD9A` initialized once at
+  boot and keeping previous-coin scratch at `$10FEF0`, away from `$10FE80`
+  `BIOS_DEVMODE`), BCD-incrementing credits in `$D00034`/`$D00035` with
+  temporary `REG_SRAMUNLOCK`/`REG_SRAMLOCK`, calling `COIN_SOUND` (`$000134`)
+  on coin insertion, and dispatching `PLAYER_START` (`$000128`) on Start press
+  in Title/Demo mode.
+- **Credits (`CREDIT_CHECK`, `CREDIT_DOWN`):** Checks both P1 (`$10FDB0` vs
+  `$D00034`) and P2 (`$10FDB1` vs `$D00035`) on MVS, clearing any player's
+  request byte when insufficient credits remain; `CREDIT_DOWN` performs BCD
+  subtraction (`SBCD`) with SRAM unlock/lock.
+- **ROM tail entropy:** Unused tail bytes of the 128 KiB / 512 KiB built-in
+  BIOS images are filled with a deterministic `xorshift32` sequence rather than
+  constant `0xFF`, because titles such as *The King of Fighters '98* read
+  `$C04200+` as a startup PRNG table and loop if all bytes are identical.
 
 ## Neo Geo CD / CDZ 68000 BIOS (`crates/ng-bios/src/cd.rs`)
 
 Mapped at `$C00000–$C7FFFF` (512 KiB). Implements the `$C00402–$C004D4` base
-vectors with swapped CD IRQ priorities (IPL 2 = VBlank) plus the
-`$C00522–$C00582` `BIOSF_*` jump table (`BIOSF_UPLOAD`, `BIOSF_LOAD_IPL`,
-`BIOSF_LOADFILE`, `BIOSF_LOADFILEX`, `BIOSF_CDPLAYER`, `BIOSF_CDDACMD`,
-`BIOSF_VIDEOEN`, `BIOSF_RESETGAME`).
+vectors paired with the Neo Geo CD vectored IRQ controller (`IPL 1` = VBlank at
+vector 26 / `$000068`, `IPL 2` = CD IRQs at vectors 21–23, `IPL 3` = LSPC2
+Timer at vector 25 / `$000064`), sets the CDDA ready flag `$10F6D9 = 1`, and
+provides the `$C00522–$C00582` `BIOSF_*` jump table (`BIOSF_UPLOAD`,
+`BIOSF_LOAD_IPL`, `BIOSF_LOADFILE`, `BIOSF_LOADFILEX`, `BIOSF_CDPLAYER`,
+`BIOSF_CDDACMD`, `BIOSF_VIDEOEN`, `BIOSF_RESETGAME`).
 
 ## SFIX Font and SM1 Z80 Driver
 
@@ -46,7 +65,17 @@ vectors with swapped CD IRQ priorities (IPL 2 = VBlank) plus the
 
 No bytes from SNK's BIOS, SFIX, SM1, or L0 ROMs are used, and none were
 disassembled. Public documentation (`wiki.neogeodev.org`) provides the initial
-entry points and RAM contract; subsequent refinements verified against
-developer-owned console dumps via `ngemu-dev --features firmware`
-(`forge-firmware`) are recorded here with the game and boundary observation
-that motivated each change.
+entry points and RAM contract. Boundary-only watching (`ngemu-dev --features
+firmware compare`, using `forge-firmware` on developer-owned console dumps) on
+*2020 Super Baseball*, *Metal Slug*, *Art of Fighting*, and *Bang² Busters*
+motivated these specific refinements:
+
+- `CREDIT_CHECK` (`$C00450`): check P2 (`$10FDB1` vs `$D00035`) in addition to
+  P1 (`$10FDB0` vs `$D00034`).
+- `SYSTEM_IO` (`$C0044A`): write `P1STATUS`/`P2STATUS` (`$10FD94`/`$10FD9A`)
+  once at boot rather than every poll.
+- `FIX_CLEAR` (`$C004C2`) and `LSP_1st` (`$C004C8`): clear `$10FCEF` and use
+  register-indirect `MOVE.W D1, (A0)` inner loops so VRAM clear finishes well
+  within a single frame.
+- `MESS_OUT` (`$C004CE`): initialize and reset `BIOS_MESS_POINT` (`$10FDBE`) to
+  `BIOS_MESS_BUFFER` (`$10FF00`) and respect `BIOS_MESS_BUSY` (`$10FDC2`).

@@ -272,6 +272,11 @@ impl Asm68k {
         self.word(0x3000 | ((dst & 7) << 9) | (src & 7));
     }
 
+    /// `MOVE.W Dn, (An)`
+    pub fn move_w_d_ind(&mut self, dn: u16, an: u16) {
+        self.word(0x3080 | ((an & 7) << 9) | (dn & 7));
+    }
+
     /// `MOVE.B (An)+, (Am)+`
     pub fn move_b_post_post(&mut self, src_a: u16, dst_a: u16) {
         self.word(0x10D8 | ((dst_a & 7) << 9) | (src_a & 7));
@@ -290,6 +295,17 @@ impl Asm68k {
     /// `MOVE.B (An)+, Dn`
     pub fn move_b_post_d(&mut self, an: u16, dn: u16) {
         self.word(0x1018 | ((dn & 7) << 9) | (an & 7));
+    }
+
+    /// `MOVE.B Dn, (An)+`
+    pub fn move_b_d_post(&mut self, dn: u16, an: u16) {
+        self.word(0x10C0 | ((an & 7) << 9) | (dn & 7));
+    }
+
+    /// `LSR.B #count, Dn` (`count` in `1..=8`; `8` encodes as `0`).
+    pub fn lsr_b_imm_d(&mut self, count: u16, dn: u16) {
+        let c = count & 7;
+        self.word(0xE008 | (c << 9) | (dn & 7));
     }
 
     /// `MOVE.B (An), Dn`
@@ -403,10 +419,31 @@ impl Asm68k {
         self.long(addr);
     }
 
+    /// `ABCD Dn, Dm` (BCD add `Dm = Dm + Dn + X`)
+    pub fn abcd_d_d(&mut self, src: u16, dst: u16) {
+        self.word(0xC100 | ((dst & 7) << 9) | (src & 7));
+    }
+
+    /// `SBCD Dn, Dm` (BCD subtract `Dm = Dm - Dn - X`)
+    pub fn sbcd_d_d(&mut self, src: u16, dst: u16) {
+        self.word(0x8100 | ((dst & 7) << 9) | (src & 7));
+    }
+
+    /// `ANDI.B #imm, CCR`
+    pub fn andi_ccr(&mut self, imm: u8) {
+        self.word(0x023C);
+        self.word(u16::from(imm));
+    }
+
     /// `CMPI.W #imm, Dn`
     pub fn cmpi_w_d(&mut self, imm: u16, dn: u16) {
         self.word(0x0C40 | (dn & 7));
         self.word(imm);
+    }
+
+    /// `CMP.W Ds, Dd`
+    pub fn cmp_w_d_d(&mut self, src: u16, dst: u16) {
+        self.word(0xB040 | ((dst & 7) << 9) | (src & 7));
     }
 
     /// `BTST #bit, Dn`
@@ -503,7 +540,18 @@ impl Asm68k {
             "assembled ROM ({} bytes) exceeds target size ({total_len} bytes)",
             self.buf.len()
         );
-        self.buf.resize(total_len, 0xFF);
+        // Fill unused ROM tail with deterministic xorshift32 bytes rather than
+        // constant $FF: some Neo Geo titles (e.g. KOF '98 at $C04200) index
+        // into the System ROM as a PRNG entropy table and loop if every byte
+        // is identical.
+        let mut x: u32 = 0x6D2B_79F5;
+        self.buf.reserve(total_len - self.buf.len());
+        while self.buf.len() < total_len {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            self.buf.push((x >> 16) as u8);
+        }
         self.buf
     }
 }

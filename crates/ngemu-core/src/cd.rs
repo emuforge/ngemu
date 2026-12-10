@@ -296,11 +296,7 @@ impl CdHardware {
                 }
             }
             "PAT" => {
-                // Palette patch files (loaded into PRG/work area if requested; no-op if out of bounds).
-                let end = (off + data.len()).min(self.prg_ram.len());
-                if off < end {
-                    self.prg_ram[off..end].copy_from_slice(&data[..end - off]);
-                }
+                self.apply_pat(&data, bank, offset);
             }
             _ => {
                 // Fallback: load into PRG RAM at offset.
@@ -311,6 +307,14 @@ impl CdHardware {
             }
         }
         Ok(())
+    }
+
+    /// Apply a Neo Geo CD `.PAT` sound sample table patch to Z80 RAM.
+    ///
+    /// Format (NeoGeo Development Wiki, `PAT files`): 5-word (10-byte)
+    /// big-endian records terminated by `zaddr == 0`.
+    pub fn apply_pat(&mut self, data: &[u8], bank: u8, offset: u32) {
+        patch_z80_ram_from_pat(&mut self.z80_ram, data, bank, offset);
     }
 
     /// Handle `BIOSF_CDDACMD` (`D0.W` = `(cmd << 8) | bcd_track`).
@@ -578,4 +582,65 @@ pub fn read_iso_file(disc: &mut Disc, filename: &str) -> Option<Vec<u8>> {
         }
     }
     None
+}
+
+/// Apply 10-byte Neo Geo CD `.PAT` records to `z80_ram` (stopping at `zaddr == 0`).
+pub(crate) fn patch_z80_ram_from_pat(z80_ram: &mut [u8], data: &[u8], bank: u8, offset: u32) {
+    let pcm_offset_words = ((usize::from(bank & 1) * 0x8_0000 + offset as usize) >> 8) as u16;
+    let mut pos = 0usize;
+    while pos + 10 <= data.len() {
+        let zaddr = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
+        if zaddr == 0 {
+            break;
+        }
+        let w1 = u16::from_be_bytes([data[pos + 2], data[pos + 3]]);
+        let w2 = u16::from_be_bytes([data[pos + 4], data[pos + 5]]);
+        let w3 = u16::from_be_bytes([data[pos + 6], data[pos + 7]]);
+        let w4 = u16::from_be_bytes([data[pos + 8], data[pos + 9]]);
+        let start1 = (w1 >> 1).wrapping_add(pcm_offset_words);
+        let end1 = (w2 >> 1).wrapping_sub(1).wrapping_add(pcm_offset_words);
+        if zaddr + 4 <= z80_ram.len() {
+            let [s_lo, s_hi] = start1.to_le_bytes();
+            let [e_lo, e_hi] = end1.to_le_bytes();
+            z80_ram[zaddr] = s_lo;
+            z80_ram[zaddr + 1] = s_hi;
+            z80_ram[zaddr + 2] = e_lo;
+            z80_ram[zaddr + 3] = e_hi;
+        }
+        if w3 != 0 && zaddr + 9 <= z80_ram.len() {
+            let start2 = (w3 >> 1).wrapping_add(pcm_offset_words);
+            let end2 = (w4 >> 1).wrapping_sub(1).wrapping_add(pcm_offset_words);
+            let [s_lo, s_hi] = start2.to_le_bytes();
+            let [e_lo, e_hi] = end2.to_le_bytes();
+            z80_ram[zaddr + 5] = s_lo;
+            z80_ram[zaddr + 6] = s_hi;
+            z80_ram[zaddr + 7] = e_lo;
+            z80_ram[zaddr + 8] = e_hi;
+        }
+        pos += 10;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_pat_patches_z80_ram_records_and_stops_at_zero_address() {
+        let mut z80 = vec![0u8; 0x10000];
+        let pat: [u8; 20] = [
+            0x02, 0x00, // zaddr = $0200
+            0x00, 0x20, // w1 = $0020 -> start1 = $0010 + $0810 = $0820
+            0x00, 0x40, // w2 = $0040 -> end1   = $001F + $0810 = $082F
+            0x00, 0x60, // w3 = $0060 -> start2 = $0030 + $0810 = $0840
+            0x00, 0x80, // w4 = $0080 -> end2   = $003F + $0810 = $084F
+            0x00, 0x00, // terminator
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        ];
+        patch_z80_ram_from_pat(&mut z80, &pat, 1, 0x1000);
+        assert_eq!(u16::from_le_bytes([z80[0x0200], z80[0x0201]]), 0x0820);
+        assert_eq!(u16::from_le_bytes([z80[0x0202], z80[0x0203]]), 0x082F);
+        assert_eq!(u16::from_le_bytes([z80[0x0205], z80[0x0206]]), 0x0840);
+        assert_eq!(u16::from_le_bytes([z80[0x0207], z80[0x0208]]), 0x084F);
+    }
 }
