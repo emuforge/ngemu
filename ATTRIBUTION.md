@@ -4,7 +4,7 @@
 tests,** and not a port of another emulator. Our code is MPL-2.0 (`COPYING`). It
 is not called a clean room: AI agents write it with a person, and what they
 learned in their training cannot be ruled out.
-[How it was made](docs/how-it-was-made.md) will record the process, and
+[How it was made](docs/how-it-was-made.md) records the process, and
 [the harness](https://github.com/emuforge/harness/blob/main/guides/from-scratch.md)
 has the general rules.
 
@@ -41,7 +41,7 @@ ngemu includes its own open-source replacements for the MVS/AES 68000 BIOS,
 Neo Geo CD 68000 BIOS, SFIX system font, SM1 Z80 system sound driver, and
 mathematically generated L0 vertical sprite-shrink table. They rest on public
 documentation, what games call and read from outside, and (where noted in
-`docs/hw/bios.md` and `docs/hw/cd-bios.md`) boundary-only observations of
+`docs/hw/bios.md` and `docs/hw/cd.md`) boundary-only observations of
 SNK's BIOS run from dumps of a developer's own consoles via `forge-firmware`
 ([rules](https://github.com/emuforge/harness/blob/main/guides/firmware.md)).
 SNK's ROMs were never disassembled, and none of their bytes are in this

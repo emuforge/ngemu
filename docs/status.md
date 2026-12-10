@@ -32,7 +32,7 @@ and what is missing here. Take a row out when a test shows that it is kept.
 
 | | Missing |
 |---|---|
-| 6 (Tested and fast enough) | Compatibility database sweep results not yet published to `ngemu-compatibility`; standalone desktop interactive app check pending |
+| 6 (Tested and fast enough) | Compatibility database sweep results not yet published to `ngemu-compatibility` |
 
 ## Known gaps and guesses
 

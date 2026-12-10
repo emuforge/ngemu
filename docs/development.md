@@ -47,13 +47,15 @@ savestate verification, and BIOS diagnostics:
 ```bash
 cargo run --release -p ngemu-dev -- run --frames 300 --screenshot out.ppm /path/to/game.zip
 cargo run --release -p ngemu-dev -- verify --frames 200 /path/to/game.zip
+cargo run --release -p ngemu-dev -- core --frames 200 --out core.bin /path/to/game.zip
 cargo run --release -p ngemu-dev -- reload --frames 200 /path/to/game.zip
 cargo run --release -p ngemu-dev -- calls --frames 300 /path/to/game.zip
 cargo run --release -p ngemu-dev -- inspect --frames 60 --only 000122 --mem 000100:64 /path/to/game.zip
 ```
 
 Supported flags: `--frames N`, `--system mvs|aes`, `--region jp|us|eu`,
-`--screenshot PATH.ppm`, `--no-video`, `--only HEX`, and `--mem ADDR:LEN`.
+`--screenshot PATH.ppm`, `--out FILE`, `--headless`, `--seed N`, `--no-video`,
+`--no-audio`, `--state FILE`, `--only HEX`, and `--mem ADDR:LEN`.
 
 ### Boundary-only firmware comparison (`--features firmware`)
 
