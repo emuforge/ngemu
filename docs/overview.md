@@ -26,3 +26,7 @@ list.
 - **Two rounds of bit-for-bit verified core optimization** (`2.37×` cumulative
   speedup across six MVS and CD benchmark titles, running 1,862 to 2,939 fps on
   a Ryzen 9 5950X; see [Performance](performance.md)).
+- **Optional `extras/turbo` (`CPU Speed`):** Live, per-game `Accurate` / `No Lag`
+  toggle baked into the app by default (`turbo` feature), injecting VSync 68000
+  headroom and uncapping LSPC2 sprites per scanline while keeping audio, active
+  scanline timing, and the core itself pure.
