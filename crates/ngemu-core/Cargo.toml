@@ -1,13 +1,23 @@
 [package]
 name = "ngemu-core"
-description = "The SNK Neo Geo as a library: a core that any front end can be built on."
+description = "SNK Neo Geo (MVS, AES, and Neo Geo CD / CDZ) emulator core."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+forge-disc.workspace = true
+forge-state.workspace = true
+forge-z80.workspace = true
+ng-bios = { path = "../ng-bios" }
+ng-m68000 = { path = "../ng-m68000" }
+ng-video = { path = "../ng-video" }
+ng-ym2610 = { path = "../ng-ym2610" }
+sha1 = "0.10"
+zip = { version = "9.9", default-features = false, features = ["deflate"] }

@@ -1,27 +1,57 @@
-//! The SNK Neo Geo as a library.
+//! SNK Neo Geo (MVS, AES, and Neo Geo CD / CDZ) emulator core.
 //!
-//! Every mode of the one binary (standalone, `--core`, the C API and libretro)
-//! uses it through emuforge's own interface, and so do the lab and the tests.
-//! The core has no window, sound device, gamepad, clock or file dialog: a mode
-//! gives it input and shows what it makes. The same settings, game and input
-//! give the same output on every machine.
+//! Written from public hardware documentation and tests under MPL-2.0, with
+//! built-in MVS/AES and Neo Geo CD BIOS, SFIX font, SM1 sound driver, and
+//! mathematically generated L0 vertical shrink table replacements.
+
 #![forbid(unsafe_code)]
 
-/// What has to be the same for two runs to be the same.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PowerOn {
-    /// What every byte of RAM holds when the console is turned on.
-    pub ram_fill: u8,
-    /// What the console's random numbers, if it has any, start from.
-    pub seed: u64,
-}
+pub mod cartridge;
+pub mod cd;
+pub mod console;
+pub mod input;
+pub mod rtc;
+
+pub use cartridge::{Board, Cartridge};
+pub use cd::CdHardware;
+pub use console::{
+    AUDIO_SAMPLE_RATE, CdSpeed, Console, FRAME_RATE, M68K_CYCLES_PER_FRAME, M68K_CYCLES_PER_LINE,
+    MASTER_CLOCK_HZ, Media, Region, Settings, SystemMode,
+};
+pub use input::Pad;
+pub use ng_video::{SCREEN_HEIGHT, SCREEN_WIDTH};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use forge_state::{StateIo, Stateful};
 
     #[test]
     fn two_consoles_are_turned_on_alike_by_default() {
-        assert_eq!(PowerOn::default(), PowerOn { ram_fill: 0, seed: 0 });
+        let a = Console::new();
+        let b = Console::new();
+        assert_eq!(a.settings, b.settings);
+        assert_eq!(a.m68k.pc, b.m68k.pc);
+        assert_eq!(a.framebuffer(), b.framebuffer());
+    }
+
+    #[test]
+    fn console_state_roundtrip_is_deterministic() {
+        let mut c = Console::new();
+        c.work_ram[0x1234] = 0x5A;
+        c.mvs_sram[0x0042] = 0xA5;
+        c.step_frame([Pad::default(); 2]);
+
+        let mut io = StateIo::save();
+        c.state(&mut io);
+        let bytes = io.into_bytes();
+
+        let mut restored = Console::new();
+        let mut io = StateIo::load(bytes);
+        restored.state(&mut io);
+        assert!(io.failed().is_none(), "load failed: {:?}", io.failed());
+        assert_eq!(restored.work_ram[0x1234], 0x5A);
+        assert_eq!(restored.mvs_sram[0x0042], 0xA5);
+        assert_eq!(restored.m68k.cycles(), c.m68k.cycles());
     }
 }

@@ -1,0 +1,484 @@
+//! SNK Neo Geo cartridge loading (MAME `.zip` sets and TerraOnion `.neo`
+//! single-file images), ROM interleaving, banking, and `NEO-PVC` runtime hardware.
+//!
+//! # Sources
+//!
+//! - NeoGeo Development Wiki (`wiki.neogeodev.org`): "68k memory map",
+//!   "Bankswitching", "Sprite graphics format", "NEO-PVC", "Cartridge header".
+//! - TerraOnion `.neo` container specification (4 KiB header starting with `"NEO"`).
+
+use std::io::{Cursor, Read};
+
+use sha1::{Digest, Sha1};
+
+/// Runtime cartridge board hardware type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Board {
+    /// Standard Neo Geo cartridge (1 MiB fixed P-ROM + `$2FFFF0` banked window).
+    Standard,
+    /// `NEO-PVC` cartridge (8 KiB RAM at `$2FE000–$2FFFFF`, color pack/unpack
+    /// registers at `$2FFFE0–$2FFFEC`, and PVC bank registers at `$2FFFF0–$2FFFF7`).
+    Pvc,
+}
+
+/// Loaded Neo Geo cartridge ROMs and metadata.
+#[derive(Clone)]
+pub struct Cartridge {
+    /// 68000 program ROM (big-endian bytes, fixed bank at `0..0x100000`,
+    /// switchable 1 MiB banks from `0x100000` onward).
+    pub p_rom: Vec<u8>,
+    /// Fix layer 8×8 tile ROM (32 bytes/tile).
+    pub s_rom: Vec<u8>,
+    /// Z80 sound program ROM (banked in 2K/4K/8K/16K windows).
+    pub m_rom: Vec<u8>,
+    /// ADPCM-A sample ROM (V-ROM 1 / combined V-ROM).
+    pub v_rom_a: Vec<u8>,
+    /// ADPCM-B sample ROM (separate V2 ROM if present, otherwise shared with `v_rom_a`).
+    pub v_rom_b: Vec<u8>,
+    /// Decoded/interleaved 16×16 sprite tile ROM (128 bytes/tile, `[bp0, bp1, bp2, bp3]` per row).
+    pub c_rom: Vec<u8>,
+    /// Cartridge board hardware.
+    pub board: Board,
+    /// Neo Geo Hardware (NGH) ID from the 68k header (`$000108`).
+    pub ngh_id: u16,
+    /// Lowercase hex SHA-1 title identifier computed over canonical ROM buffers.
+    pub title_id: String,
+}
+
+impl Cartridge {
+    /// Load a cartridge from raw file bytes (auto-detects `.neo` vs MAME `.zip`).
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() >= 0x1000 && &bytes[0..3] == b"NEO" {
+            Self::from_neo(bytes)
+        } else if bytes.len() >= 4 && &bytes[0..2] == b"PK" {
+            Self::from_zip(bytes)
+        } else {
+            Err("unrecognized Neo Geo cartridge format (expected .zip or .neo)".into())
+        }
+    }
+
+    /// Parse a TerraOnion `.neo` single-file cartridge image.
+    fn from_neo(bytes: &[u8]) -> Result<Self, String> {
+        let read_u32 = |off: usize| -> u32 {
+            u32::from_le_bytes(bytes[off..off + 4].try_into().expect("4 bytes"))
+        };
+        let p_size = read_u32(0x04) as usize;
+        let s_size = read_u32(0x08) as usize;
+        let m_size = read_u32(0x0C) as usize;
+        let v1_size = read_u32(0x10) as usize;
+        let v2_size = read_u32(0x14) as usize;
+        let c_size = read_u32(0x18) as usize;
+
+        let needed = 0x1000usize
+            .checked_add(p_size)
+            .and_then(|v| v.checked_add(s_size))
+            .and_then(|v| v.checked_add(m_size))
+            .and_then(|v| v.checked_add(v1_size))
+            .and_then(|v| v.checked_add(v2_size))
+            .and_then(|v| v.checked_add(c_size))
+            .ok_or("invalid .neo header sizes")?;
+        if bytes.len() < needed {
+            return Err(format!(".neo file truncated: need {needed} bytes, got {}", bytes.len()));
+        }
+
+        let mut off = 0x1000;
+        let mut take = |len: usize| -> Vec<u8> {
+            let slice = bytes[off..off + len].to_vec();
+            off += len;
+            slice
+        };
+
+        let mut p_rom = take(p_size);
+        let s_rom = take(s_size);
+        let m_rom = take(m_size);
+        let v1 = take(v1_size);
+        let v2 = take(v2_size);
+        let c_rom = take(c_size);
+
+        normalize_p_rom(&mut p_rom);
+        let (v_rom_a, v_rom_b) = if v2.is_empty() { (v1.clone(), v1) } else { (v1, v2) };
+
+        Ok(Self::finalize(p_rom, s_rom, m_rom, v_rom_a, v_rom_b, c_rom))
+    }
+
+    /// Parse a MAME-style Neo Geo `.zip` ROM set.
+    fn from_zip(bytes: &[u8]) -> Result<Self, String> {
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+            .map_err(|e| format!("failed to open zip archive: {e}"))?;
+
+        let mut p_parts: Vec<(u32, Vec<u8>)> = Vec::new();
+        let mut s_parts: Vec<(u32, Vec<u8>)> = Vec::new();
+        let mut m_parts: Vec<(u32, Vec<u8>)> = Vec::new();
+        let mut v_parts: Vec<(u32, Vec<u8>)> = Vec::new();
+        let mut c_parts: Vec<(u32, Vec<u8>)> = Vec::new();
+
+        for i in 0..archive.len() {
+            let mut file =
+                archive.by_index(i).map_err(|e| format!("failed to read zip entry {i}: {e}"))?;
+            if file.is_dir() {
+                continue;
+            }
+            let name = file
+                .name()
+                .map_err(|e| format!("failed to read zip entry name: {e}"))?
+                .to_ascii_lowercase();
+            let base = name.rsplit('/').next().unwrap_or(&name);
+            let Some((kind, idx)) = classify_mame_rom(base) else {
+                continue;
+            };
+            let mut data = Vec::with_capacity(file.size() as usize);
+            file.read_to_end(&mut data).map_err(|e| format!("failed to decompress {base}: {e}"))?;
+            match kind {
+                RomKind::P => p_parts.push((idx, data)),
+                RomKind::S => s_parts.push((idx, data)),
+                RomKind::M => m_parts.push((idx, data)),
+                RomKind::V => v_parts.push((idx, data)),
+                RomKind::C => c_parts.push((idx, data)),
+            }
+        }
+
+        if p_parts.is_empty() {
+            return Err("zip archive contains no Neo Geo P-ROM files".into());
+        }
+
+        p_parts.sort_by_key(|(idx, _)| *idx);
+        s_parts.sort_by_key(|(idx, _)| *idx);
+        m_parts.sort_by_key(|(idx, _)| *idx);
+        v_parts.sort_by_key(|(idx, _)| *idx);
+        c_parts.sort_by_key(|(idx, _)| *idx);
+
+        // Concatenate P-ROMs; handle classic 2 MiB P1 where upper and lower 1 MiB are swapped.
+        let mut p_rom = Vec::new();
+        for (idx, mut part) in p_parts {
+            normalize_p_part(&mut part, idx == 1 && p_rom.is_empty());
+            p_rom.extend_from_slice(&part);
+        }
+        // Final normalization check in case P1+P2 needed global byte-swap.
+        normalize_p_rom(&mut p_rom);
+
+        let s_rom: Vec<u8> = s_parts.into_iter().flat_map(|(_, d)| d).collect();
+        let m_rom: Vec<u8> = m_parts.into_iter().flat_map(|(_, d)| d).collect();
+        let v_rom: Vec<u8> = v_parts.into_iter().flat_map(|(_, d)| d).collect();
+        let c_rom = interleave_c_roms(c_parts);
+
+        let v_rom_b = v_rom.clone();
+        Ok(Self::finalize(p_rom, s_rom, m_rom, v_rom, v_rom_b, c_rom))
+    }
+
+    fn finalize(
+        p_rom: Vec<u8>,
+        s_rom: Vec<u8>,
+        m_rom: Vec<u8>,
+        v_rom_a: Vec<u8>,
+        v_rom_b: Vec<u8>,
+        c_rom: Vec<u8>,
+    ) -> Self {
+        let ngh_id =
+            if p_rom.len() >= 0x10A { u16::from_be_bytes([p_rom[0x108], p_rom[0x109]]) } else { 0 };
+
+        // NEO-PVC hardware was used on 2003-era cartridges (NGH $0268, $0269, $0271)
+        // which map 8 KiB RAM and color-pack registers at $2FE000..$2FFFFF.
+        let board = match ngh_id {
+            0x0268 | 0x0269 | 0x0271 => Board::Pvc,
+            _ => Board::Standard,
+        };
+
+        // Compute deterministic SHA-1 title ID over canonical ROM buffers.
+        let mut hasher = Sha1::new();
+        for buf in [&p_rom, &s_rom, &m_rom, &v_rom_a, &c_rom] {
+            hasher.update((buf.len() as u64).to_le_bytes());
+            hasher.update(buf);
+        }
+        let digest = hasher.finalize();
+        let mut title_id = String::with_capacity(40);
+        for b in digest {
+            use std::fmt::Write;
+            let _ = write!(&mut title_id, "{b:02x}");
+        }
+
+        Self { p_rom, s_rom, m_rom, v_rom_a, v_rom_b, c_rom, board, ngh_id, title_id }
+    }
+
+    /// Read a byte from the fixed 1 MiB P-ROM region (`$000000..$0FFFFF`).
+    #[inline(always)]
+    pub fn read_p_fixed_byte(&self, addr: u32) -> u8 {
+        let len = self.p_rom.len().min(0x10_0000);
+        if len == 0 {
+            return 0xFF;
+        }
+        self.p_rom[(addr as usize) % len]
+    }
+
+    /// Read a big-endian word from the fixed 1 MiB P-ROM region (`$000000..$0FFFFF`).
+    #[inline(always)]
+    pub fn read_p_fixed_word(&self, addr: u32) -> u16 {
+        let len = self.p_rom.len().min(0x10_0000);
+        if len < 2 {
+            return 0xFFFF;
+        }
+        let off = (addr as usize) % len;
+        u16::from_be_bytes([self.p_rom[off], self.p_rom[(off + 1) % len]])
+    }
+
+    /// Read a byte from the banked 1 MiB P-ROM window (`$200000..$2FFFFF`).
+    #[inline(always)]
+    pub fn read_p_bank_byte(&self, bank_offset: usize, offset_in_bank: u32) -> u8 {
+        if self.p_rom.is_empty() {
+            return 0xFF;
+        }
+        let addr = (bank_offset + (offset_in_bank as usize & 0xF_FFFF)) % self.p_rom.len();
+        self.p_rom[addr]
+    }
+
+    /// Read a big-endian word from the banked 1 MiB P-ROM window (`$200000..$2FFFFF`).
+    #[inline(always)]
+    pub fn read_p_bank_word(&self, bank_offset: usize, offset_in_bank: u32) -> u16 {
+        if self.p_rom.len() < 2 {
+            return 0xFFFF;
+        }
+        let off = (bank_offset + (offset_in_bank as usize & 0xF_FFFF)) % self.p_rom.len();
+        u16::from_be_bytes([self.p_rom[off], self.p_rom[(off + 1) % self.p_rom.len()]])
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RomKind {
+    P,
+    S,
+    M,
+    V,
+    C,
+}
+
+/// Classify a MAME Neo Geo ROM filename into `(RomKind, index)`.
+/// Handles conventions such as `044-p1.rom`, `251d-c3.rom`, `202-p1.p1`,
+/// `052-m1.m1`, `001-sp1.sp1`, `068-ep1.ep1`, `000-v1.v1`, etc.
+fn classify_mame_rom(name: &str) -> Option<(RomKind, u32)> {
+    // Check extension first if it explicitly encodes the ROM type (e.g. `.p1`, `.c2`, `.v1`, `.m1`, `.s1`).
+    if let Some((_, ext)) = name.rsplit_once('.')
+        && let Some(res) = parse_rom_tag(ext)
+    {
+        return Some(res);
+    }
+    // Otherwise check the stem portion after `-` or `_` (e.g. `044-p1.rom` -> `p1`, `251d-c8.rom` -> `c8`).
+    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
+    let tail = stem.rsplit(['-', '_']).next().unwrap_or(stem);
+    parse_rom_tag(tail)
+}
+
+fn parse_rom_tag(tag: &str) -> Option<(RomKind, u32)> {
+    // Strip optional leading 'e'/'s' prefix on program ROMs like `sp1`, `ep1`, `p1s`.
+    let t = tag.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if let Some(rest) = t.strip_prefix("sp").or_else(|| t.strip_prefix("ep"))
+        && let Ok(n) = rest.parse::<u32>()
+    {
+        return Some((RomKind::P, n));
+    }
+    let first = t.as_bytes()[0];
+    let rest = &t[1..];
+    // Allow trailing non-digit tag like `p1d` or `c1a`, parse leading digits.
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let idx = digits.parse::<u32>().ok()?;
+    match first {
+        b'p' => Some((RomKind::P, idx)),
+        b's' => Some((RomKind::S, idx)),
+        b'm' => Some((RomKind::M, idx)),
+        b'v' => Some((RomKind::V, idx)),
+        b'c' => Some((RomKind::C, idx)),
+        _ => None,
+    }
+}
+
+/// Normalize a single P-ROM chip (handles 2 MiB P1 where the fixed 1 MiB bank
+/// sits in the second half of the ROM chip, as in several 1994-1998 MAME dumps).
+fn normalize_p_part(part: &mut [u8], is_first_p: bool) {
+    if is_first_p && part.len() == 0x20_0000 {
+        let has_hdr_0 = is_neogeo_magic(&part[0x100..0x108]);
+        let has_hdr_1m = is_neogeo_magic(&part[0x10_0100..0x10_0108]);
+        if !has_hdr_0 && has_hdr_1m {
+            // Swap first 1 MiB and second 1 MiB so fixed bank is at $000000.
+            let (lo, hi) = part.split_at_mut(0x10_0000);
+            lo.swap_with_slice(hi);
+        }
+    }
+}
+
+/// Detect byte-swapped (little-endian) P-ROMs using the `"NEO-GEO\0"` header
+/// at `$000100` and convert to big-endian 68000 byte order if needed.
+fn normalize_p_rom(p_rom: &mut [u8]) {
+    if p_rom.len() >= 0x108 && &p_rom[0x100..0x108] == b"EN-OEG\0O" {
+        for pair in p_rom.as_chunks_mut::<2>().0 {
+            pair.swap(0, 1);
+        }
+    }
+}
+
+fn is_neogeo_magic(slice: &[u8]) -> bool {
+    slice == b"NEO-GEO\0" || slice == b"EN-OEG\0O"
+}
+
+/// Interleave MAME odd/even C-ROM pairs (`c1`+`c2`, `c3`+`c4`, ...) into linear
+/// 128-byte Neo Geo 16×16 tiles (`[bp0, bp1, bp2, bp3]` per 8-pixel row).
+fn interleave_c_roms(c_parts: Vec<(u32, Vec<u8>)>) -> Vec<u8> {
+    if c_parts.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut iter = c_parts.into_iter();
+    while let Some((_, odd)) = iter.next() {
+        let Some((_, even)) = iter.next() else {
+            // Unpaired single C-ROM: pass through as already interleaved.
+            out.extend_from_slice(&odd);
+            break;
+        };
+        let half_len = odd.len().max(even.len());
+        let rows = half_len / 2;
+        out.reserve(rows * 4);
+        for r in 0..rows {
+            let o0 = odd.get(r * 2).copied().unwrap_or(0);
+            let o1 = odd.get(r * 2 + 1).copied().unwrap_or(0);
+            let e0 = even.get(r * 2).copied().unwrap_or(0);
+            let e1 = even.get(r * 2 + 1).copied().unwrap_or(0);
+            out.extend_from_slice(&[o0, o1, e0, e1]);
+        }
+    }
+    out
+}
+
+/// Runtime state of the `NEO-PVC` cartridge ASIC (`$2FE000–$2FFFFF`).
+///
+/// Source: NeoGeo Development Wiki (`wiki.neogeodev.org`), "NEO-PVC".
+#[derive(Clone)]
+pub struct PvcState {
+    /// 8 KiB internal RAM mapped at `$2FE000–$2FFFFF`.
+    pub ram: Box<[u8; 0x2000]>,
+}
+
+impl Default for PvcState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PvcState {
+    /// Create zeroed `NEO-PVC` internal RAM.
+    pub fn new() -> Self {
+        Self { ram: vec![0u8; 0x2000].into_boxed_slice().try_into().expect("8 KiB") }
+    }
+
+    /// Read a byte from `$2FE000–$2FFFFF` (`off = addr & 0x1FFF`).
+    #[inline(always)]
+    pub fn read_byte(&self, off: usize) -> u8 {
+        self.ram[off & 0x1FFF]
+    }
+
+    /// Read a big-endian word from `$2FE000–$2FFFFF`.
+    #[inline(always)]
+    pub fn read_word(&self, off: usize) -> u16 {
+        let o = off & 0x1FFE;
+        u16::from_be_bytes([self.ram[o], self.ram[o + 1]])
+    }
+
+    /// Write a byte to `$2FE000–$2FFFFF` and execute PVC color pack/unpack when
+    /// `$2FFFE0–$2FFFEC` are written; returns `Some(bank_offset)` if the PVC
+    /// bank registers (`$2FFFF0–$2FFFF7`) changed.
+    pub fn write_byte(&mut self, off: usize, val: u8) -> Option<usize> {
+        let o = off & 0x1FFF;
+        self.ram[o] = val;
+        self.on_write(o)
+    }
+
+    /// Write a big-endian word to `$2FE000–$2FFFFF`.
+    pub fn write_word(&mut self, off: usize, val: u16) -> Option<usize> {
+        let o = off & 0x1FFE;
+        let [hi, lo] = val.to_be_bytes();
+        self.ram[o] = hi;
+        self.ram[o + 1] = lo;
+        self.on_write(o + 1)
+    }
+
+    fn on_write(&mut self, off: usize) -> Option<usize> {
+        match off {
+            // Unpack 16-bit Neo Geo color at $2FFFE0..$2FFFE1 into 4 bytes at $2FFFE2..$2FFFE5.
+            0x1FE0 | 0x1FE1 => {
+                let c = u16::from_be_bytes([self.ram[0x1FE0], self.ram[0x1FE1]]);
+                let r = (((c >> 8) & 0xF) << 1) | ((c >> 14) & 1);
+                let g = (((c >> 4) & 0xF) << 1) | ((c >> 13) & 1);
+                let b = ((c & 0xF) << 1) | ((c >> 12) & 1);
+                let dark = (c >> 15) & 1;
+                self.ram[0x1FE2] = b as u8;
+                self.ram[0x1FE3] = g as u8;
+                self.ram[0x1FE4] = r as u8;
+                self.ram[0x1FE5] = dark as u8;
+                None
+            }
+            // Pack 4 bytes at $2FFFE8..$2FFFEB into 16-bit Neo Geo color at $2FFFEC..$2FFFED.
+            0x1FE8..=0x1FEB => {
+                let b = u16::from(self.ram[0x1FE8] & 0x1F);
+                let g = u16::from(self.ram[0x1FE9] & 0x1F);
+                let r = u16::from(self.ram[0x1FEA] & 0x1F);
+                let dark = u16::from(self.ram[0x1FEB] & 1);
+                let packed = (dark << 15)
+                    | ((r & 1) << 14)
+                    | ((g & 1) << 13)
+                    | ((b & 1) << 12)
+                    | ((r >> 1) << 8)
+                    | ((g >> 1) << 4)
+                    | (b >> 1);
+                let [hi, lo] = packed.to_be_bytes();
+                self.ram[0x1FEC] = hi;
+                self.ram[0x1FED] = lo;
+                None
+            }
+            // PVC P-ROM bankswap registers at $2FFFF0..$2FFFF7.
+            0x1FF0..=0x1FF7 => {
+                let b0 = u32::from(self.ram[0x1FF1]);
+                let b1 = u32::from(self.ram[0x1FF3]);
+                let b2 = u32::from(self.ram[0x1FF5]);
+                let b3 = u32::from(self.ram[0x1FF7]);
+                let bank = ((b3 << 16) | (b2 << 8) | b1 | (b0 << 24)) & 0x00FF_FFFF;
+                // Compute byte offset in P-ROM (PVC specifies 64 KiB / byte offset into upper P-ROM).
+                let offset = ((bank & 0xFFFF) as usize) * 0x100 + 0x10_0000;
+                Some(offset)
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifier_recognizes_mame_standard_and_decrypted_names() {
+        assert_eq!(classify_mame_rom("044-p1.rom"), Some((RomKind::P, 1)));
+        assert_eq!(classify_mame_rom("251d-c8.rom"), Some((RomKind::C, 8)));
+        assert_eq!(classify_mame_rom("268d-v1.rom"), Some((RomKind::V, 1)));
+        assert_eq!(classify_mame_rom("269d-m1.rom"), Some((RomKind::M, 1)));
+        assert_eq!(classify_mame_rom("272d-s1.rom"), Some((RomKind::S, 1)));
+        assert_eq!(classify_mame_rom("202-p1.p1"), Some((RomKind::P, 1)));
+        assert_eq!(classify_mame_rom("001-sp1.sp1"), Some((RomKind::P, 1)));
+    }
+
+    #[test]
+    fn pvc_unpack_and_pack_roundtrips_16bit_neo_color() {
+        let mut pvc = PvcState::new();
+        pvc.write_word(0x1FE0, 0xD3A7);
+        let b = pvc.read_byte(0x1FE2);
+        let g = pvc.read_byte(0x1FE3);
+        let r = pvc.read_byte(0x1FE4);
+        let d = pvc.read_byte(0x1FE5);
+        pvc.write_byte(0x1FE8, b);
+        pvc.write_byte(0x1FE9, g);
+        pvc.write_byte(0x1FEA, r);
+        pvc.write_byte(0x1FEB, d);
+        assert_eq!(pvc.read_word(0x1FEC), 0xD3A7);
+    }
+}

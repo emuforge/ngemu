@@ -1,0 +1,12 @@
+[package]
+name = "ng-bios"
+description = "Open-source built-in MVS/AES and Neo Geo CD BIOS, SFIX font, and SM1 Z80 driver replacements."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

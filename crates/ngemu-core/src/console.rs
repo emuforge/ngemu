@@ -1,0 +1,1399 @@
+//! SNK Neo Geo console machine (`MVS`, `AES`, and `Neo Geo CD / CDZ`).
+//!
+//! Coordinates the 12 MHz MC68000 (`ng-m68000`), 4 MHz Z80 (`forge-z80`),
+//! 6 MHz LSPC2 (`ng-video`), 8 MHz YM2610 (`ng-ym2610`), NEC uPD4990A RTC,
+//! cartridge/CD memory buses, audio resampling, and `forge-state` savestates.
+
+use forge_disc::Disc;
+use forge_state::{StateIo, Stateful};
+use forge_z80::{Bus as Z80Bus, Cpu as Z80Cpu};
+use ng_bios::{build_cd_bios, build_mvs_aes_bios, build_sfix, build_sm1, cd_svc};
+use ng_m68000::{Bus as M68kBus, Cpu as M68kCpu};
+use ng_video::{Lspc2, SCANLINES_PER_FRAME};
+use ng_ym2610::{NATIVE_SAMPLE_RATE, Ym2610};
+
+use crate::cartridge::{Board, Cartridge, PvcState};
+use crate::cd::CdHardware;
+use crate::input::Pad;
+use crate::rtc::Upd4990a;
+
+/// Master crystal frequency (24 MHz).
+pub const MASTER_CLOCK_HZ: u64 = 24_000_000;
+/// MC68000 cycles per scanline (`384 pixels * 2`).
+pub const M68K_CYCLES_PER_LINE: u64 = 768;
+/// Z80 cycles per scanline (`768 / 3`).
+pub const Z80_CYCLES_PER_LINE: u64 = 256;
+/// MC68000 cycles per full 264-line NTSC frame (`264 * 768 = 202,752`).
+pub const M68K_CYCLES_PER_FRAME: u64 = M68K_CYCLES_PER_LINE * SCANLINES_PER_FRAME as u64;
+/// Exact NTSC/MVS frame rate (`12_000_000 / 202_752 ≈ 59.185606 Hz`).
+pub const FRAME_RATE: f64 = 12_000_000.0 / M68K_CYCLES_PER_FRAME as f64;
+/// Host stereo audio output sample rate (44,100 Hz).
+pub const AUDIO_SAMPLE_RATE: u32 = 44_100;
+
+/// Cartridge hardware mode (selected by the player via core settings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum SystemMode {
+    /// Neo Geo MVS (arcade board: coin chutes, 64 KiB backup RAM, uPD4990A RTC).
+    #[default]
+    Mvs = 0,
+    /// Neo Geo AES (home console: free play, no backup RAM or RTC).
+    Aes = 1,
+}
+
+/// Console region setting (sets BIOS `$C00401` and soft DIP selection).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum Region {
+    /// Japan (`0`).
+    Japan = 0,
+    /// USA (`1`).
+    #[default]
+    Usa = 1,
+    /// Europe (`2`).
+    Europe = 2,
+}
+
+/// Neo Geo CD drive loading speed setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum CdSpeed {
+    /// Instant / fast loading (default for smooth play).
+    #[default]
+    Fast = 0,
+    /// Authentic Neo Geo CDZ (2x) loading pace.
+    Cdz2x = 1,
+    /// Authentic Neo Geo CD (1x) loading pace.
+    Cd1x = 2,
+}
+
+/// User-configurable Neo Geo machine settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Settings {
+    /// MVS arcade vs AES home console mode for cartridges.
+    pub system: SystemMode,
+    /// Console region (Japan, USA, Europe).
+    pub region: Region,
+    /// CD drive speed (applies to Neo Geo CD / CDZ images).
+    pub cd_speed: CdSpeed,
+}
+
+/// Active media loaded in the console.
+pub enum Media {
+    /// No cartridge or disc loaded.
+    None,
+    /// Cartridge (MVS / AES).
+    Cart(Box<Cartridge>),
+    /// Neo Geo CD / CDZ disc.
+    Cd(Box<CdHardware>),
+}
+
+/// Complete SNK Neo Geo console state.
+pub struct Console {
+    /// Active settings.
+    pub settings: Settings,
+    /// Main 12 MHz Motorola 68000 CPU.
+    pub m68k: M68kCpu,
+    /// Sound 4 MHz Zilog Z80 CPU.
+    pub z80: Z80Cpu,
+    /// LSPC2 video processor, VRAM, palette RAM, and framebuffer.
+    pub lspc: Lspc2,
+    /// Yamaha YM2610 (OPNB) audio synthesizer.
+    pub ym: Ym2610,
+    /// NEC uPD4990A RTC (MVS).
+    pub rtc: Upd4990a,
+    /// Loaded cartridge or CD image.
+    pub media: Media,
+    /// 64 KiB 68000 work RAM (`$100000–$10FFFF`).
+    pub work_ram: Box<[u8; 0x10000]>,
+    /// 2 KiB Z80 work RAM (`$F800–$FFFF` on cartridge systems).
+    pub z80_ram: Box<[u8; 0x0800]>,
+    /// 64 KiB MVS battery-backed SRAM (`$D00000–$D0FFFF`).
+    pub mvs_sram: Box<[u8; 0x10000]>,
+    /// 2 KiB Neo Geo memory card SRAM (`$800000–$800FFF` odd bytes).
+    pub memcard: Box<[u8; 0x0800]>,
+    /// `NEO-PVC` cartridge runtime RAM/registers (used when cart board is `Board::Pvc`).
+    pub pvc: PvcState,
+    /// Active 68000 System BIOS ROM (`$C00000`).
+    pub bios_rom: Vec<u8>,
+    /// Built-in SFIX 8×8 font ROM (128 KiB).
+    pub sfix_rom: Vec<u8>,
+    /// Built-in SM1 Z80 sound ROM (128 KiB).
+    pub sm1_rom: Vec<u8>,
+    /// True when a developer BIOS override (`forge-firmware`) is active.
+    pub custom_bios: bool,
+    /// True while `$000000..$00007F` maps BIOS vectors (`REG_SWPBIOS` vs `REG_SWPROM`).
+    pub bios_vectors: bool,
+    /// True while MVS SRAM writes are locked (`$3A000D` / `$3A001D`).
+    pub sram_locked: bool,
+    /// Memory card write lock latch 1 (`$3A0005` / `$3A0015`).
+    pub card_lock1: bool,
+    /// Memory card write lock latch 2 (`$3A0007` / `$3A0017`).
+    pub card_lock2: bool,
+    /// Memory card bank (`$380011`).
+    pub card_bank: u8,
+    /// Active banked P-ROM byte offset for `$200000–$2FFFFF`.
+    pub p_bank_offset: usize,
+    /// Z80 M1 ROM bank numbers (`[2K, 4K, 8K, 16K]` windows).
+    pub z80_banks: [u8; 4],
+    /// 68k -> Z80 command latch (`$320000` write / Z80 port `$00` read).
+    pub sound_cmd: u8,
+    /// Z80 -> 68k reply latch (Z80 port `$0C` write / `$320000` read).
+    pub sound_reply: u8,
+    /// Z80 NMI enable (`OUT ($08)` enables, `OUT ($18)` disables).
+    pub z80_nmi_enabled: bool,
+    /// Pending Z80 NMI edge latch.
+    pub z80_nmi_pending: bool,
+    /// Cold-boot IRQ3 pending flag (cleared by `REG_IRQACK` bit 0).
+    pub cold_boot_irq: bool,
+    /// Watchdog frame counter (resets 68k if un-kicked for >= 8 frames on carts).
+    pub watchdog_frames: u8,
+    /// Watchdog enabled flag (armed after first kick or cart boot).
+    pub watchdog_armed: bool,
+    /// Current controller inputs `[P1, P2]`.
+    pub pads: [Pad; 2],
+    /// Accumulated 68k cycles within the current frame (`0..M68K_CYCLES_PER_FRAME`).
+    frame_m68k_start: u64,
+    /// Next scanline boundary cycle (68k clock).
+    next_line_cycle: u64,
+    /// Fractional YM2610 -> 44,100 Hz audio phase accumulator.
+    audio_phase: f64,
+    /// Fractional 68k -> YM2610 sample remainder (in 68k cycles; 216 68k cycles = 1 FM sample).
+    ym_cycle_rem: u64,
+    /// Stereo interleaved `i16` audio samples produced for the current frame.
+    audio_out: Vec<i16>,
+    /// Optional boundary-watcher tracking of bytes read from BIOS ROM (`forge-firmware`).
+    record_bios_reads: bool,
+    /// Bytes read from `$C00000..` during a watched BIOS call.
+    bios_reads: Vec<u8>,
+}
+
+impl Default for Console {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Console {
+    /// Create a powered-on Neo Geo console with no media loaded.
+    #[must_use]
+    pub fn new() -> Self {
+        let settings = Settings::default();
+        let bios_rom =
+            build_mvs_aes_bios(settings.system == SystemMode::Mvs, settings.region as u8);
+        Self {
+            settings,
+            m68k: M68kCpu::new(),
+            z80: Z80Cpu::new(),
+            lspc: Lspc2::new(),
+            ym: Ym2610::new(),
+            rtc: Upd4990a::new(),
+            media: Media::None,
+            work_ram: vec![0u8; 0x10000].into_boxed_slice().try_into().expect("64 KiB"),
+            z80_ram: vec![0u8; 0x0800].into_boxed_slice().try_into().expect("2 KiB"),
+            mvs_sram: vec![0u8; 0x10000].into_boxed_slice().try_into().expect("64 KiB"),
+            memcard: vec![0u8; 0x0800].into_boxed_slice().try_into().expect("2 KiB"),
+            pvc: PvcState::new(),
+            bios_rom,
+            sfix_rom: build_sfix(),
+            sm1_rom: build_sm1(),
+            custom_bios: false,
+            bios_vectors: true,
+            sram_locked: true,
+            card_lock1: true,
+            card_lock2: true,
+            card_bank: 0,
+            p_bank_offset: 0x10_0000,
+            z80_banks: [0x1E, 0x0E, 0x06, 0x02],
+            sound_cmd: 0,
+            sound_reply: 0,
+            z80_nmi_enabled: false,
+            z80_nmi_pending: false,
+            cold_boot_irq: false,
+            watchdog_frames: 0,
+            watchdog_armed: false,
+            pads: [Pad::default(); 2],
+            frame_m68k_start: 0,
+            next_line_cycle: M68K_CYCLES_PER_LINE,
+            audio_phase: 0.0,
+            ym_cycle_rem: 0,
+            audio_out: Vec::with_capacity(2048),
+            record_bios_reads: false,
+            bios_reads: Vec::new(),
+        }
+    }
+
+    /// True if a Neo Geo CD disc is currently loaded.
+    #[inline(always)]
+    pub const fn is_cd(&self) -> bool {
+        matches!(self.media, Media::Cd(_))
+    }
+
+    /// True if currently operating in MVS arcade mode (cartridge + `SystemMode::Mvs`).
+    #[inline(always)]
+    pub const fn is_mvs(&self) -> bool {
+        !self.is_cd() && matches!(self.settings.system, SystemMode::Mvs)
+    }
+
+    /// Return the active title's SHA-1 identifier (empty if no media loaded).
+    pub fn title_id(&self) -> &str {
+        match &self.media {
+            Media::Cart(c) => &c.title_id,
+            Media::Cd(cd) => &cd.title_id,
+            Media::None => "",
+        }
+    }
+
+    /// Load a Neo Geo cartridge from `.zip` or `.neo` bytes and reset the console.
+    pub fn load_cartridge(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let cart = Cartridge::from_bytes(bytes)?;
+        self.media = Media::Cart(Box::new(cart));
+        if !self.custom_bios {
+            self.rebuild_builtin_bios();
+        }
+        self.reset();
+        Ok(())
+    }
+
+    /// Load a Neo Geo CD disc (`forge_disc::Disc`) and reset the console.
+    pub fn load_cd(&mut self, disc: Disc) -> Result<(), String> {
+        let cd = CdHardware::new(disc)?;
+        self.media = Media::Cd(Box::new(cd));
+        if !self.custom_bios {
+            self.rebuild_builtin_bios();
+        }
+        self.reset();
+        Ok(())
+    }
+
+    /// Unload the active cartridge or disc.
+    pub fn unload(&mut self) {
+        self.media = Media::None;
+        self.reset();
+    }
+
+    /// Update console settings. Changing `system` (MVS/AES) or `region` rebuilds
+    /// the built-in BIOS image (when no developer BIOS override is active) and
+    /// applies on reset.
+    pub fn set_settings(&mut self, settings: Settings) {
+        let need_bios =
+            self.settings.system != settings.system || self.settings.region != settings.region;
+        self.settings = settings;
+        if need_bios && !self.custom_bios {
+            self.rebuild_builtin_bios();
+        }
+    }
+
+    /// Rebuild our built-in BIOS ROM for the active media, system mode, and region.
+    pub fn rebuild_builtin_bios(&mut self) {
+        self.custom_bios = false;
+        self.bios_rom = if self.is_cd() {
+            build_cd_bios(self.settings.region as u8)
+        } else {
+            build_mvs_aes_bios(self.settings.system == SystemMode::Mvs, self.settings.region as u8)
+        };
+    }
+
+    /// Install a developer-supplied BIOS dump for boundary watching (`ngemu-dev --features firmware`).
+    /// Byte-swaps the dump automatically if it is stored little-endian (standard MAME dump order).
+    pub fn set_bios_override(&mut self, mut bytes: Vec<u8>) {
+        // Real 68k BIOS vector 0 is initial SSP ($0010F300): check bytes 0..4 for byte swap.
+        if bytes.len() >= 4 && bytes[0] == 0x10 && bytes[1] == 0x00 {
+            for pair in bytes.as_chunks_mut::<2>().0 {
+                pair.swap(0, 1);
+            }
+        }
+        self.bios_rom = bytes;
+        self.custom_bios = true;
+    }
+
+    /// Remove any developer BIOS override and restore the built-in BIOS.
+    pub fn clear_bios_override(&mut self) {
+        self.rebuild_builtin_bios();
+    }
+
+    /// Enable or disable recording of bytes read from BIOS ROM (for `forge-firmware`).
+    pub fn set_record_bios_reads(&mut self, on: bool) {
+        self.record_bios_reads = on;
+        self.bios_reads.clear();
+    }
+
+    /// Take the bytes read from BIOS ROM since the last clear.
+    pub fn take_bios_reads(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.bios_reads)
+    }
+
+    /// Hardware reset (re-initializes CPUs, LSPC2, YM2610, transient RAM, and CD DRAM).
+    pub fn reset(&mut self) {
+        self.work_ram.fill(0);
+        self.z80_ram.fill(0);
+        self.pvc = PvcState::new();
+        self.lspc.reset();
+        self.ym.reset();
+        self.bios_vectors = true;
+        self.sram_locked = true;
+        self.card_lock1 = true;
+        self.card_lock2 = true;
+        self.card_bank = 0;
+        self.p_bank_offset = 0x10_0000;
+        self.z80_banks = [0x1E, 0x0E, 0x06, 0x02];
+        self.sound_cmd = 0;
+        self.sound_reply = 0;
+        self.z80_nmi_enabled = false;
+        self.z80_nmi_pending = false;
+        self.cold_boot_irq = false;
+        self.watchdog_frames = 0;
+        self.watchdog_armed = false;
+        self.audio_phase = 0.0;
+        self.ym_cycle_rem = 0;
+        self.audio_out.clear();
+
+        if let Media::Cd(cd) = &mut self.media {
+            cd.reset();
+        }
+
+        self.z80 = Z80Cpu::new();
+        self.m68k = M68kCpu::new();
+        let mut cpu = std::mem::take(&mut self.m68k);
+        {
+            let mut bus = M68kView { console: self };
+            cpu.reset(&mut bus);
+        }
+        self.m68k = cpu;
+        self.frame_m68k_start = self.m68k.cycles();
+        self.next_line_cycle = self.frame_m68k_start + M68K_CYCLES_PER_LINE;
+    }
+
+    /// Access the rendered `320 × 224 × 4` RGBA8888 framebuffer.
+    #[inline(always)]
+    pub fn framebuffer(&self) -> &[u8] {
+        self.lspc.framebuffer()
+    }
+
+    /// Access stereo interleaved `i16` audio samples produced during the last frame.
+    #[inline(always)]
+    pub fn audio_samples(&self) -> &[i16] {
+        &self.audio_out
+    }
+
+    /// Export persistent save data (MVS 64 KiB SRAM + 2 KiB card, AES 2 KiB card, or CD 8 KiB backup RAM).
+    pub fn save_ram(&self) -> Vec<u8> {
+        match &self.media {
+            Media::Cd(cd) => cd.backup_ram.clone(),
+            Media::Cart(_) if self.is_mvs() => {
+                let mut out = Vec::with_capacity(self.mvs_sram.len() + self.memcard.len());
+                out.extend_from_slice(&*self.mvs_sram);
+                out.extend_from_slice(&*self.memcard);
+                out
+            }
+            Media::Cart(_) => self.memcard.to_vec(),
+            Media::None => Vec::new(),
+        }
+    }
+
+    /// Import persistent save data.
+    pub fn load_save_ram(&mut self, data: &[u8]) {
+        let is_mvs = self.is_mvs();
+        match &mut self.media {
+            Media::Cd(cd) => {
+                let n = data.len().min(cd.backup_ram.len());
+                cd.backup_ram[..n].copy_from_slice(&data[..n]);
+            }
+            Media::Cart(_) if is_mvs => {
+                let n1 = data.len().min(self.mvs_sram.len());
+                self.mvs_sram[..n1].copy_from_slice(&data[..n1]);
+                if data.len() > self.mvs_sram.len() {
+                    let rest = &data[self.mvs_sram.len()..];
+                    let n2 = rest.len().min(self.memcard.len());
+                    self.memcard[..n2].copy_from_slice(&rest[..n2]);
+                }
+            }
+            Media::Cart(_) => {
+                let n = data.len().min(self.memcard.len());
+                self.memcard[..n].copy_from_slice(&data[..n]);
+            }
+            Media::None => {}
+        }
+    }
+
+    /// Begin a new frame with controller inputs `[P1, P2]` (returns target 68k cycle at frame end).
+    pub fn begin_frame(&mut self, pads: [Pad; 2]) -> u64 {
+        self.pads = pads;
+        self.audio_out.clear();
+        self.frame_m68k_start = self.m68k.cycles();
+        self.next_line_cycle = self.frame_m68k_start + M68K_CYCLES_PER_LINE;
+        self.frame_m68k_start + M68K_CYCLES_PER_FRAME
+    }
+
+    /// Step the MC68000 by one instruction, catching up scanlines, Z80, and audio
+    /// whenever a scanline boundary is crossed. Returns the 68k cycles elapsed.
+    pub fn step_m68k(&mut self, render_video: bool, render_audio: bool) -> u64 {
+        // Intercept built-in CD BIOS TRAP #15 service calls only when our built-in CD BIOS is active.
+        if self.is_cd() && !self.custom_bios && (0x00C0_0000..0x00C8_0000).contains(&self.m68k.pc) {
+            let op = self.peek_word_68k(self.m68k.pc);
+            if op == 0x4E4F {
+                self.m68k.pc = self.m68k.pc.wrapping_add(2);
+                self.handle_cd_bios_service();
+                self.m68k.set_cycles(self.m68k.cycles() + 34);
+                return 34;
+            }
+        }
+
+        let mut cpu = std::mem::take(&mut self.m68k);
+        let elapsed = {
+            let mut bus = M68kView { console: self };
+            cpu.step(&mut bus)
+        };
+        self.m68k = cpu;
+
+        while self.m68k.cycles() >= self.next_line_cycle {
+            self.finish_scanline(render_video, render_audio);
+            self.next_line_cycle += M68K_CYCLES_PER_LINE;
+        }
+        elapsed
+    }
+
+    /// Complete the current frame (update RTC and watchdog).
+    pub fn end_frame(&mut self) {
+        self.rtc.step_frame();
+        if !self.is_cd() && self.watchdog_armed {
+            self.watchdog_frames = self.watchdog_frames.saturating_add(1);
+            if self.watchdog_frames >= 8 {
+                // Hardware watchdog timeout resets the 68000.
+                self.watchdog_frames = 0;
+                self.bios_vectors = true;
+                let mut cpu = std::mem::take(&mut self.m68k);
+                {
+                    let mut bus = M68kView { console: self };
+                    cpu.reset(&mut bus);
+                }
+                self.m68k = cpu;
+            }
+        }
+    }
+
+    /// Run one full NTSC frame (264 scanlines).
+    pub fn step_frame(&mut self, pads: [Pad; 2]) {
+        self.step_frame_opts(pads, true, true);
+    }
+
+    /// Run one full frame with optional video/audio synthesis (for fast headless sweeps).
+    pub fn step_frame_opts(&mut self, pads: [Pad; 2], render_video: bool, render_audio: bool) {
+        let frame_end = self.begin_frame(pads);
+        while self.m68k.cycles() < frame_end {
+            self.step_m68k(render_video, render_audio);
+        }
+        self.end_frame();
+    }
+
+    /// Advance LSPC2 by one scanline, run Z80 for 256 cycles, and synthesize YM2610 + CDDA audio.
+    fn finish_scanline(&mut self, render_video: bool, render_audio: bool) {
+        // 1. Run Z80 for one scanline (256 cycles at 4 MHz) if not held in reset.
+        let z80_running = match &self.media {
+            Media::Cd(cd) => !cd.z80_reset,
+            _ => true,
+        };
+        if z80_running {
+            let mut z80 = std::mem::take(&mut self.z80);
+            let target = z80.cycles() + Z80_CYCLES_PER_LINE;
+            {
+                let mut zbus = Z80View { console: self };
+                z80.run(&mut zbus, target);
+            }
+            self.z80 = z80;
+        }
+
+        // 2. Render LSPC2 scanline & advance scanline counter / VBlank / timer IRQs.
+        if render_video {
+            let use_bios_fix = self.lspc.use_bios_fix;
+            match &self.media {
+                Media::Cart(cart) => {
+                    let s_tiles: &[u8] = if use_bios_fix || cart.s_rom.is_empty() {
+                        &self.sfix_rom
+                    } else {
+                        &cart.s_rom
+                    };
+                    self.lspc.step_scanline(&cart.c_rom, s_tiles);
+                }
+                Media::Cd(cd) => {
+                    let s_tiles: &[u8] = if cd.fix_ram.iter().any(|&b| b != 0) {
+                        &cd.fix_ram
+                    } else {
+                        &self.sfix_rom
+                    };
+                    self.lspc.step_scanline(&cd.spr_ram, s_tiles);
+                }
+                Media::None => {
+                    self.lspc.step_scanline(&[], &self.sfix_rom);
+                }
+            }
+        } else {
+            self.lspc.step_scanline(&[], &[]);
+        }
+
+        // Invalidate 68k IRQ cache whenever VBlank or timer IRQ became pending.
+        if self.lspc.vblank_irq_pending || self.lspc.timer_irq_pending {
+            self.m68k.invalidate_irq_cache();
+        }
+
+        // 3. Advance YM2610 (216 68k cycles per FM sample at 55,555.56 Hz) and resample to 44,100 Hz.
+        self.ym_cycle_rem += M68K_CYCLES_PER_LINE;
+        let fm_samples = (self.ym_cycle_rem / 216) as u32;
+        self.ym_cycle_rem %= 216;
+
+        if render_audio {
+            let step_ratio = f64::from(AUDIO_SAMPLE_RATE) / NATIVE_SAMPLE_RATE;
+            for _ in 0..fm_samples {
+                let (yl, yr) = match &self.media {
+                    Media::Cart(cart) => self.ym.step_sample(&cart.v_rom_a, &cart.v_rom_b),
+                    Media::Cd(cd) => self.ym.step_sample(&cd.pcm_ram, &[]),
+                    Media::None => self.ym.step_sample(&[], &[]),
+                };
+                self.audio_phase += step_ratio;
+                if self.audio_phase >= 1.0 {
+                    self.audio_phase -= 1.0;
+                    let (cl, cr) = match &mut self.media {
+                        Media::Cd(cd) => cd.next_cdda_sample(),
+                        _ => (0, 0),
+                    };
+                    let ml = (i32::from(yl) + i32::from(cl)).clamp(-32768, 32767) as i16;
+                    let mr = (i32::from(yr) + i32::from(cr)).clamp(-32768, 32767) as i16;
+                    self.audio_out.push(ml);
+                    self.audio_out.push(mr);
+                }
+            }
+        } else {
+            self.ym.step_timers_only(fm_samples);
+        }
+    }
+
+    /// Built-in Neo Geo CD BIOS service handler (`TRAP #15` inside our CD BIOS).
+    fn handle_cd_bios_service(&mut self) {
+        let code = self.m68k.d[7] as u16;
+        match code {
+            cd_svc::BOOT_IPL => {
+                if let Media::Cd(cd) = &mut self.media {
+                    let _ = cd.load_ipl();
+                    cd.z80_reset = false;
+                }
+                self.z80 = Z80Cpu::new();
+            }
+            cd_svc::LOAD_FILE | cd_svc::LOAD_FILE_X => {
+                // A0 points to a file list in 68k memory:
+                // Each entry is: null-terminated filename (or 12-byte padded name),
+                // or Neo Geo CD LOADFILE table: 12-byte filename, u8 bank, u8 pad, u32 offset (or 0-terminated).
+                let ptr = self.m68k.a(0);
+                let entries = self.read_cd_file_list(ptr);
+                if let Media::Cd(cd) = &mut self.media {
+                    for (name, bank, off) in entries {
+                        let _ = cd.load_named_file(&name, bank, off);
+                    }
+                }
+            }
+            cd_svc::CDDA_CMD => {
+                let cmd = self.m68k.d[0] as u16;
+                if let Media::Cd(cd) = &mut self.media {
+                    cd.cdda_command(cmd);
+                }
+            }
+            cd_svc::VIDEO_EN => {
+                let flags = self.m68k.d[0] as u8;
+                self.lspc.video_enabled = (flags & 0x01) != 0 || flags == 0;
+                self.lspc.sprites_enabled = true;
+                self.lspc.fix_enabled = true;
+            }
+            cd_svc::UPLOAD => {
+                // Upload parameters live in BIOS work RAM ($10F688..$10F693):
+                // $10F688 = source ptr, $10F68C = dest offset, $10F690 = length, $10F694 = zone.
+                let src = self.peek_long_68k(0x10_F688);
+                let dst = self.peek_long_68k(0x10_F68C);
+                let len = self.peek_long_68k(0x10_F690).min(0x40_0000);
+                let zone = self.peek_byte_68k(0x10_F694);
+                let mut data = vec![0u8; len as usize];
+                for (i, slot) in data.iter_mut().enumerate() {
+                    *slot = self.peek_byte_68k(src.wrapping_add(i as u32));
+                }
+                if let Media::Cd(cd) = &mut self.media {
+                    let off = dst as usize;
+                    match zone {
+                        0 => {
+                            let end = (off + data.len()).min(cd.prg_ram.len());
+                            if off < end {
+                                cd.prg_ram[off..end].copy_from_slice(&data[..end - off]);
+                            }
+                        }
+                        1 => {
+                            let end = (off + data.len()).min(cd.fix_ram.len());
+                            if off < end {
+                                cd.fix_ram[off..end].copy_from_slice(&data[..end - off]);
+                            }
+                        }
+                        2 => {
+                            let end = (off + data.len()).min(cd.spr_ram.len());
+                            if off < end {
+                                cd.spr_ram[off..end].copy_from_slice(&data[..end - off]);
+                            }
+                        }
+                        3 => {
+                            let end = (off + data.len()).min(cd.z80_ram.len());
+                            if off < end {
+                                cd.z80_ram[off..end].copy_from_slice(&data[..end - off]);
+                            }
+                        }
+                        4 => {
+                            let end = (off + data.len()).min(cd.pcm_ram.len());
+                            if off < end {
+                                cd.pcm_ram[off..end].copy_from_slice(&data[..end - off]);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Parse a Neo Geo CD `BIOSF_LOADFILE` entry list starting at `addr`.
+    fn read_cd_file_list(&self, mut addr: u32) -> Vec<(String, u8, u32)> {
+        let mut out = Vec::new();
+        for _ in 0..64 {
+            let first = self.peek_byte_68k(addr);
+            if first == 0 || first == 0xFF {
+                break;
+            }
+            let mut name = String::new();
+            let mut p = addr;
+            for _ in 0..16 {
+                let b = self.peek_byte_68k(p);
+                p += 1;
+                if b == 0 {
+                    break;
+                }
+                if b.is_ascii_graphic() {
+                    name.push(b as char);
+                }
+            }
+            // Align to even address after null-terminated filename; next byte = bank,
+            // followed by 32-bit offset.
+            if p & 1 != 0 {
+                p += 1;
+            }
+            let bank = self.peek_byte_68k(p);
+            let offset = self.peek_long_68k(p + 2);
+            if !name.is_empty() {
+                out.push((name, bank, offset));
+            }
+            addr = p + 6;
+        }
+        out
+    }
+
+    /// Side-effect-free byte peek in 68000 address space (used by debugger / CD BIOS loader).
+    pub fn peek_byte_68k(&self, addr: u32) -> u8 {
+        let a = addr & 0x00FF_FFFF;
+        match a {
+            0x000000..=0x00007F if self.bios_vectors => self.read_bios_byte_raw(a),
+            0x000000..=0x1FFFFF => match &self.media {
+                Media::Cd(cd) => cd.prg_ram[a as usize],
+                Media::Cart(cart) if a < 0x10_0000 => cart.read_p_fixed_byte(a),
+                _ => self.work_ram[(a as usize) & 0xFFFF],
+            },
+            0x200000..=0x2FFFFF => match &self.media {
+                Media::Cart(cart) => {
+                    if cart.board == Board::Pvc && a >= 0x2FE000 {
+                        self.pvc.read_byte((a & 0x1FFF) as usize)
+                    } else {
+                        cart.read_p_bank_byte(self.p_bank_offset, a & 0xF_FFFF)
+                    }
+                }
+                _ => 0xFF,
+            },
+            0x400000..=0x7FFFFF => {
+                let w = self.lspc.read_palette(((a >> 1) & 0x0FFF) as usize);
+                if a & 1 == 0 { (w >> 8) as u8 } else { w as u8 }
+            }
+            0x800000..=0xBFFFFF => match &self.media {
+                Media::Cd(cd) => cd.backup_ram[((a >> 1) as usize) & 0x1FFF],
+                _ => self.memcard[((a >> 1) as usize) & 0x07FF],
+            },
+            0xC00000..=0xCFFFFF => self.read_bios_byte_raw(a - 0xC00000),
+            0xD00000..=0xDFFFFF if self.is_mvs() => self.mvs_sram[(a as usize) & 0xFFFF],
+            _ => 0xFF,
+        }
+    }
+
+    /// Side-effect-free big-endian word peek in 68000 address space.
+    pub fn peek_word_68k(&self, addr: u32) -> u16 {
+        let hi = self.peek_byte_68k(addr);
+        let lo = self.peek_byte_68k(addr.wrapping_add(1));
+        u16::from_be_bytes([hi, lo])
+    }
+
+    /// Side-effect-free big-endian long peek in 68000 address space.
+    pub fn peek_long_68k(&self, addr: u32) -> u32 {
+        let hi = self.peek_word_68k(addr);
+        let lo = self.peek_word_68k(addr.wrapping_add(2));
+        (u32::from(hi) << 16) | u32::from(lo)
+    }
+
+    #[inline(always)]
+    fn read_bios_byte_raw(&self, off: u32) -> u8 {
+        if self.bios_rom.is_empty() {
+            return 0xFF;
+        }
+        self.bios_rom[(off as usize) % self.bios_rom.len()]
+    }
+
+    #[inline(always)]
+    fn read_bios_byte(&mut self, off: u32) -> u8 {
+        let b = self.read_bios_byte_raw(off);
+        if self.record_bios_reads {
+            self.bios_reads.push(b);
+        }
+        b
+    }
+
+    #[inline(always)]
+    fn read_bios_word(&mut self, off: u32) -> u16 {
+        let hi = self.read_bios_byte(off);
+        let lo = self.read_bios_byte(off.wrapping_add(1));
+        u16::from_be_bytes([hi, lo])
+    }
+
+    fn read_status_a(&self) -> u8 {
+        let mut v = 0x3Fu8; // Active-low coins/service default high (not pressed)
+        if self.is_mvs() {
+            if self.pads[0].coin() {
+                v &= !0x01;
+            }
+            if self.pads[1].coin() {
+                v &= !0x02;
+            }
+            if self.pads[0].service() || self.pads[1].service() {
+                v &= !0x04;
+            }
+            if self.rtc.data_out {
+                v |= 0x80;
+            }
+            if self.rtc.tp {
+                v |= 0x40;
+            }
+        }
+        v
+    }
+
+    fn read_status_b(&self) -> u8 {
+        // Bit 7: 1 = MVS, 0 = AES/CD.
+        // Bits 5..4: 00 = memory card inserted (11 = removed).
+        // Bits 3..0: P2 Select, P2 Start, P1 Select, P1 Start (active-low).
+        let mut v: u8 = if self.is_mvs() { 0x8F } else { 0x0F };
+        if self.pads[0].start() {
+            v &= !0x01;
+        }
+        if self.pads[0].select() {
+            v &= !0x02;
+        }
+        if self.pads[1].start() {
+            v &= !0x04;
+        }
+        if self.pads[1].select() {
+            v &= !0x08;
+        }
+        v
+    }
+
+    fn write_system_latch(&mut self, addr: u32) {
+        // 74HC259 addressable latch at $3A0000..$3A001F (bits A4..A1 select action).
+        match addr & 0x1E {
+            0x00 => self.lspc.shadow = false,       // $3A0001 REG_NOSHADOW
+            0x10 => self.lspc.shadow = true,        // $3A0011 REG_SHADOW
+            0x02 => self.bios_vectors = true,       // $3A0003 REG_SWPBIOS
+            0x12 => self.bios_vectors = false,      // $3A0013 REG_SWPROM
+            0x04 => self.card_lock1 = false,        // $3A0005 REG_CRDUNLOCK1
+            0x14 => self.card_lock1 = true,         // $3A0015 REG_CRDLOCK1
+            0x06 => self.card_lock2 = true,         // $3A0007 REG_CRDLOCK2
+            0x16 => self.card_lock2 = false,        // $3A0017 REG_CRDUNLOCK2
+            0x0A => self.lspc.use_bios_fix = true,  // $3A000B REG_BRDFIX
+            0x1A => self.lspc.use_bios_fix = false, // $3A001B REG_CRTFIX
+            0x0C => self.sram_locked = true,        // $3A000D REG_SRAMLOCK
+            0x1C => self.sram_locked = false,       // $3A001D REG_SRAMUNLOCK
+            0x0E => self.lspc.palette_bank = 1,     // $3A000F REG_PALBANK1
+            0x1E => self.lspc.palette_bank = 0,     // $3A001F REG_PALBANK0
+            _ => {}
+        }
+    }
+
+    fn read_cd_reg_word(&self, addr: u32) -> u16 {
+        let Media::Cd(cd) = &self.media else {
+            return 0xFFFF;
+        };
+        match addr & 0x1FE {
+            0x004 => cd.irq_mask,
+            0x00E => cd.irq_pending,
+            0x060 => cd.dma_mode,
+            0x100 => u16::from(cd.cdc_reg),
+            0x102 => u16::from(cd.cdc_regs[usize::from(cd.cdc_reg & 0xF)]),
+            0x104 => u16::from(cd.upload_zone),
+            0x110 => u16::from(self.lspc.video_enabled),
+            0x114 => u16::from(self.lspc.sprites_enabled),
+            0x118 => u16::from(self.lspc.fix_enabled),
+            0x11C => 0x0000, // CD tray closed, disc present
+            0x160 => u16::from(cd.cdd_status[usize::from(cd.cdd_idx % 10)]),
+            0x182 => u16::from(!cd.z80_reset),
+            0x1A0 => u16::from(cd.spr_bank),
+            0x1A2 => u16::from(cd.pcm_bank),
+            _ => 0x0000,
+        }
+    }
+
+    fn write_cd_reg_word(&mut self, addr: u32, val: u16) {
+        let reg = addr & 0x1FE;
+        match reg {
+            0x110 => self.lspc.video_enabled = (val & 1) != 0,
+            0x114 => self.lspc.sprites_enabled = (val & 1) != 0,
+            0x118 => self.lspc.fix_enabled = (val & 1) != 0,
+            0x060 => {
+                let trigger = (val & 0x0040) != 0;
+                if let Media::Cd(cd) = &mut self.media {
+                    cd.dma_mode = val;
+                    if trigger {
+                        let bank = usize::from(self.lspc.palette_bank & 1);
+                        cd.run_dma(&mut *self.work_ram, &mut self.lspc.palette_ram[bank]);
+                    }
+                }
+            }
+            _ => {
+                if let Media::Cd(cd) = &mut self.media {
+                    match reg {
+                        0x004 => cd.irq_mask = val,
+                        0x00E => cd.irq_pending &= !val,
+                        0x064 => cd.dma_src = (cd.dma_src & 0x0000_FFFF) | (u32::from(val) << 16),
+                        0x066 => cd.dma_src = (cd.dma_src & 0xFFFF_0000) | u32::from(val),
+                        0x068 => cd.dma_dst = (cd.dma_dst & 0x0000_FFFF) | (u32::from(val) << 16),
+                        0x06A => cd.dma_dst = (cd.dma_dst & 0xFFFF_0000) | u32::from(val),
+                        0x06C => cd.dma_val = (cd.dma_val & 0x0000_FFFF) | (u32::from(val) << 16),
+                        0x06E => cd.dma_val = (cd.dma_val & 0xFFFF_0000) | u32::from(val),
+                        0x070 => cd.dma_len = (cd.dma_len & 0x0000_FFFF) | (u32::from(val) << 16),
+                        0x072 => cd.dma_len = (cd.dma_len & 0xFFFF_0000) | u32::from(val),
+                        0x100 => cd.cdc_reg = (val & 0xF) as u8,
+                        0x102 => {
+                            let idx = usize::from(cd.cdc_reg & 0xF);
+                            cd.cdc_regs[idx] = val as u8;
+                            cd.cdc_reg = (cd.cdc_reg + 1) & 0xF;
+                        }
+                        0x104 => cd.upload_zone = val as u8,
+                        0x128 => cd.z80_bus_disabled = true,
+                        0x148 => cd.z80_bus_disabled = false,
+                        0x162 => {
+                            let idx = usize::from(cd.cdd_idx % 10);
+                            cd.cdd_cmd[idx] = (val & 0x0F) as u8;
+                            cd.cdd_idx = (cd.cdd_idx + 1) % 10;
+                        }
+                        0x182 => {
+                            let prev_reset = cd.z80_reset;
+                            cd.z80_reset = (val & 1) == 0;
+                            if prev_reset && !cd.z80_reset {
+                                self.z80 = Z80Cpu::new();
+                            }
+                        }
+                        0x1A0 => cd.spr_bank = (val & 3) as u8,
+                        0x1A2 => cd.pcm_bank = (val & 1) as u8,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// MC68000 bus adapter borrowing [`Console`].
+struct M68kView<'a> {
+    console: &'a mut Console,
+}
+
+impl M68kBus for M68kView<'_> {
+    fn read_byte(&mut self, addr: u32, _at: u64) -> u8 {
+        let a = addr & 0x00FF_FFFF;
+        match a {
+            0x000000..=0x00007F if self.console.bios_vectors => self.console.read_bios_byte(a),
+            0x000000..=0x0FFFFF => match &self.console.media {
+                Media::Cd(cd) => cd.prg_ram[a as usize],
+                Media::Cart(cart) => cart.read_p_fixed_byte(a),
+                Media::None => 0xFF,
+            },
+            0x100000..=0x1FFFFF => match &self.console.media {
+                Media::Cd(cd) => cd.prg_ram[a as usize],
+                _ => self.console.work_ram[(a as usize) & 0xFFFF],
+            },
+            0x200000..=0x2FFFFF => match &self.console.media {
+                Media::Cart(cart) => {
+                    if cart.board == Board::Pvc && a >= 0x2FE000 {
+                        self.console.pvc.read_byte((a & 0x1FFF) as usize)
+                    } else {
+                        cart.read_p_bank_byte(self.console.p_bank_offset, a & 0xF_FFFF)
+                    }
+                }
+                _ => 0xFF,
+            },
+            0x300000..=0x31FFFF => {
+                if a & 1 == 0 {
+                    self.console.pads[0].cnt_byte()
+                } else {
+                    0xFF // Hardware DIP switches (all OFF)
+                }
+            }
+            0x320000..=0x33FFFF => {
+                if a & 1 == 0 {
+                    self.console.sound_reply
+                } else {
+                    self.console.read_status_a()
+                }
+            }
+            0x340000..=0x35FFFF => {
+                if a & 1 == 0 {
+                    self.console.pads[1].cnt_byte()
+                } else {
+                    0xFF
+                }
+            }
+            0x380000..=0x39FFFF => {
+                if a & 1 == 0 {
+                    self.console.read_status_b()
+                } else {
+                    0xFF
+                }
+            }
+            0x3C0000..=0x3DFFFF => {
+                let w = self.console.lspc.read_register(a);
+                if a & 1 == 0 { (w >> 8) as u8 } else { w as u8 }
+            }
+            0x400000..=0x7FFFFF => {
+                let w = self.console.lspc.read_palette(((a >> 1) & 0x0FFF) as usize);
+                if a & 1 == 0 { (w >> 8) as u8 } else { w as u8 }
+            }
+            0x800000..=0xBFFFFF => match &self.console.media {
+                Media::Cd(cd) => {
+                    if a & 1 != 0 {
+                        cd.backup_ram[((a >> 1) as usize) & 0x1FFF]
+                    } else {
+                        0xFF
+                    }
+                }
+                _ => {
+                    if a & 1 != 0 {
+                        self.console.memcard[((a >> 1) as usize) & 0x07FF]
+                    } else {
+                        0xFF
+                    }
+                }
+            },
+            0xC00000..=0xCFFFFF => self.console.read_bios_byte(a - 0xC00000),
+            0xD00000..=0xDFFFFF if self.console.is_mvs() => {
+                self.console.mvs_sram[(a as usize) & 0xFFFF]
+            }
+            0xE00000..=0xEFFFFF => match &self.console.media {
+                Media::Cd(cd) => cd.read_upload_byte(a - 0xE00000),
+                _ => 0xFF,
+            },
+            0xFF0000..=0xFFFFFF if self.console.is_cd() => {
+                let w = self.console.read_cd_reg_word(a);
+                if a & 1 == 0 { (w >> 8) as u8 } else { w as u8 }
+            }
+            _ => 0xFF,
+        }
+    }
+
+    fn read_word(&mut self, addr: u32, at: u64) -> u16 {
+        let a = addr & 0x00FF_FFFE;
+        match a {
+            0x000000..=0x00007F if self.console.bios_vectors => self.console.read_bios_word(a),
+            0x000000..=0x0FFFFF => match &self.console.media {
+                Media::Cd(cd) => {
+                    let o = a as usize;
+                    u16::from_be_bytes([cd.prg_ram[o], cd.prg_ram[o + 1]])
+                }
+                Media::Cart(cart) => cart.read_p_fixed_word(a),
+                Media::None => 0xFFFF,
+            },
+            0x100000..=0x1FFFFF => match &self.console.media {
+                Media::Cd(cd) => {
+                    let o = a as usize;
+                    u16::from_be_bytes([cd.prg_ram[o], cd.prg_ram[o + 1]])
+                }
+                _ => {
+                    let o = (a as usize) & 0xFFFE;
+                    u16::from_be_bytes([self.console.work_ram[o], self.console.work_ram[o + 1]])
+                }
+            },
+            0x200000..=0x2FFFFF => match &self.console.media {
+                Media::Cart(cart) => {
+                    if cart.board == Board::Pvc && a >= 0x2FE000 {
+                        self.console.pvc.read_word((a & 0x1FFE) as usize)
+                    } else {
+                        cart.read_p_bank_word(self.console.p_bank_offset, a & 0xF_FFFE)
+                    }
+                }
+                _ => 0xFFFF,
+            },
+            0x3C0000..=0x3DFFFF => self.console.lspc.read_register(a),
+            0x400000..=0x7FFFFF => self.console.lspc.read_palette(((a >> 1) & 0x0FFF) as usize),
+            0xC00000..=0xCFFFFF => self.console.read_bios_word(a - 0xC00000),
+            0xD00000..=0xDFFFFF if self.console.is_mvs() => {
+                let o = (a as usize) & 0xFFFE;
+                u16::from_be_bytes([self.console.mvs_sram[o], self.console.mvs_sram[o + 1]])
+            }
+            0xFF0000..=0xFFFFFF if self.console.is_cd() => self.console.read_cd_reg_word(a),
+            _ => {
+                let hi = self.read_byte(a, at);
+                let lo = self.read_byte(a + 1, at);
+                u16::from_be_bytes([hi, lo])
+            }
+        }
+    }
+
+    fn write_byte(&mut self, addr: u32, val: u8, _at: u64) {
+        let a = addr & 0x00FF_FFFF;
+        match a {
+            0x000000..=0x1FFFFF => match &mut self.console.media {
+                Media::Cd(cd) => {
+                    if a >= 0x80 || !self.console.bios_vectors {
+                        cd.prg_ram[a as usize] = val;
+                    }
+                }
+                _ if a >= 0x100000 => {
+                    self.console.work_ram[(a as usize) & 0xFFFF] = val;
+                }
+                _ => {}
+            },
+            0x200000..=0x2FFFFF => {
+                if let Media::Cart(cart) = &self.console.media {
+                    if cart.board == Board::Pvc && a >= 0x2FE000 {
+                        if let Some(off) = self.console.pvc.write_byte((a & 0x1FFF) as usize, val) {
+                            self.console.p_bank_offset = off;
+                        }
+                    } else if a >= 0x2FFFF0 {
+                        // Standard Neo Geo P-ROM bankswitch: selects 1 MiB bank after first 1 MiB.
+                        let extra_banks = cart.p_rom.len().saturating_sub(0x10_0000) / 0x10_0000;
+                        if extra_banks > 0 {
+                            let idx = usize::from(val) % extra_banks;
+                            self.console.p_bank_offset = (idx + 1) * 0x10_0000;
+                        }
+                    }
+                }
+            }
+            0x300000..=0x31FFFF => {
+                // Watchdog kick ($300001).
+                self.console.watchdog_frames = 0;
+                self.console.watchdog_armed = true;
+            }
+            0x320000..=0x33FFFF => {
+                if a & 1 == 0 {
+                    // REG_SOUND: send command to Z80 and assert NMI if enabled.
+                    self.console.sound_cmd = val;
+                    if self.console.z80_nmi_enabled {
+                        self.console.z80_nmi_pending = true;
+                    }
+                }
+            }
+            0x380000..=0x39FFFF => match a & 0xFF {
+                0x11 => self.console.card_bank = val & 7,
+                0x51 => self.console.rtc.write_ctrl(val),
+                _ => {}
+            },
+            0x3A0000..=0x3BFFFF => self.console.write_system_latch(a),
+            0x3C0000..=0x3DFFFF => {
+                // Byte writes to LSPC2 mirror the byte across both halves.
+                let w = u16::from_be_bytes([val, val]);
+                self.console.lspc.write_register(a, w);
+            }
+            0x400000..=0x7FFFFF => {
+                let idx = ((a >> 1) & 0x0FFF) as usize;
+                let mut w = self.console.lspc.read_palette(idx);
+                if a & 1 == 0 {
+                    w = (w & 0x00FF) | (u16::from(val) << 8);
+                } else {
+                    w = (w & 0xFF00) | u16::from(val);
+                }
+                self.console.lspc.write_palette(idx, w);
+            }
+            0x800000..=0xBFFFFF => {
+                if a & 1 != 0 {
+                    match &mut self.console.media {
+                        Media::Cd(cd) => {
+                            cd.backup_ram[((a >> 1) as usize) & 0x1FFF] = val;
+                        }
+                        _ if !self.console.card_lock1 && !self.console.card_lock2 => {
+                            self.console.memcard[((a >> 1) as usize) & 0x07FF] = val;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            0xD00000..=0xDFFFFF if self.console.is_mvs() && !self.console.sram_locked => {
+                self.console.mvs_sram[(a as usize) & 0xFFFF] = val;
+            }
+            0xE00000..=0xEFFFFF => {
+                if let Media::Cd(cd) = &mut self.console.media {
+                    cd.write_upload_byte(a - 0xE00000, val);
+                }
+            }
+            0xFF0000..=0xFFFFFF if self.console.is_cd() => {
+                self.console.write_cd_reg_word(a, u16::from(val));
+            }
+            _ => {}
+        }
+    }
+
+    fn write_word(&mut self, addr: u32, val: u16, at: u64) {
+        let a = addr & 0x00FF_FFFE;
+        match a {
+            0x000000..=0x1FFFFF => match &mut self.console.media {
+                Media::Cd(cd) => {
+                    if a >= 0x80 || !self.console.bios_vectors {
+                        let [hi, lo] = val.to_be_bytes();
+                        cd.prg_ram[a as usize] = hi;
+                        cd.prg_ram[a as usize + 1] = lo;
+                    }
+                }
+                _ if a >= 0x100000 => {
+                    let o = (a as usize) & 0xFFFE;
+                    let [hi, lo] = val.to_be_bytes();
+                    self.console.work_ram[o] = hi;
+                    self.console.work_ram[o + 1] = lo;
+                }
+                _ => {}
+            },
+            0x200000..=0x2FFFFF => {
+                if let Media::Cart(cart) = &self.console.media {
+                    if cart.board == Board::Pvc && a >= 0x2FE000 {
+                        if let Some(off) = self.console.pvc.write_word((a & 0x1FFE) as usize, val) {
+                            self.console.p_bank_offset = off;
+                        }
+                    } else if a >= 0x2FFFF0 {
+                        let extra_banks = cart.p_rom.len().saturating_sub(0x10_0000) / 0x10_0000;
+                        if extra_banks > 0 {
+                            let idx = usize::from(val & 0xFF) % extra_banks;
+                            self.console.p_bank_offset = (idx + 1) * 0x10_0000;
+                        }
+                    }
+                }
+            }
+            0x3C0000..=0x3DFFFF => {
+                if a & 0xE == 0xC && (val & 0x01) != 0 {
+                    self.console.cold_boot_irq = false;
+                }
+                self.console.lspc.write_register(a, val);
+            }
+            0x400000..=0x7FFFFF => {
+                self.console.lspc.write_palette(((a >> 1) & 0x0FFF) as usize, val);
+            }
+            0xD00000..=0xDFFFFF if self.console.is_mvs() && !self.console.sram_locked => {
+                let o = (a as usize) & 0xFFFE;
+                let [hi, lo] = val.to_be_bytes();
+                self.console.mvs_sram[o] = hi;
+                self.console.mvs_sram[o + 1] = lo;
+            }
+            0xFF0000..=0xFFFFFF if self.console.is_cd() => {
+                self.console.write_cd_reg_word(a, val);
+            }
+            _ => {
+                let [hi, lo] = val.to_be_bytes();
+                self.write_byte(a, hi, at);
+                self.write_byte(a + 1, lo, at);
+            }
+        }
+    }
+
+    fn ipl(&mut self, _at: u64) -> u8 {
+        if self.console.is_cd() {
+            // Neo Geo CD: IPL 3 = CD drive, IPL 2 = VBlank, IPL 1 = CD decoder.
+            if let Media::Cd(cd) = &self.console.media {
+                if (cd.irq_pending & 0x10) != 0 && (cd.irq_mask & 0x10) != 0 {
+                    return 3;
+                }
+                if self.console.lspc.vblank_irq_pending {
+                    return 2;
+                }
+                if (cd.irq_pending & 0x20) != 0 && (cd.irq_mask & 0x20) != 0 {
+                    return 1;
+                }
+            }
+            0
+        } else {
+            // MVS / AES: IPL 3 = Cold Boot, IPL 2 = LSPC2 Timer, IPL 1 = VBlank.
+            if self.console.cold_boot_irq {
+                3
+            } else if self.console.lspc.timer_irq_pending {
+                2
+            } else if self.console.lspc.vblank_irq_pending {
+                1
+            } else {
+                0
+            }
+        }
+    }
+
+    fn next_interrupt(&mut self, at: u64) -> u64 {
+        if self.ipl(at) != 0 { at } else { self.console.next_line_cycle }
+    }
+}
+
+/// Z80 bus adapter borrowing [`Console`].
+struct Z80View<'a> {
+    console: &'a mut Console,
+}
+
+impl Z80Bus for Z80View<'_> {
+    fn read(&mut self, addr: u16, _at: u64) -> u8 {
+        if let Media::Cd(cd) = &self.console.media {
+            return cd.z80_ram[usize::from(addr)];
+        }
+        if addr >= 0xF800 {
+            return self.console.z80_ram[usize::from(addr - 0xF800)];
+        }
+        let rom: &[u8] = if self.console.lspc.use_bios_fix {
+            &self.console.sm1_rom
+        } else if let Media::Cart(cart) = &self.console.media {
+            if cart.m_rom.is_empty() { &self.console.sm1_rom } else { &cart.m_rom }
+        } else {
+            &self.console.sm1_rom
+        };
+        if rom.is_empty() {
+            return 0xFF;
+        }
+        let off = match addr {
+            0x0000..=0x7FFF => usize::from(addr),
+            0x8000..=0xBFFF => {
+                usize::from(self.console.z80_banks[3]) * 0x4000 + usize::from(addr & 0x3FFF)
+            }
+            0xC000..=0xDFFF => {
+                usize::from(self.console.z80_banks[2]) * 0x2000 + usize::from(addr & 0x1FFF)
+            }
+            0xE000..=0xEFFF => {
+                usize::from(self.console.z80_banks[1]) * 0x1000 + usize::from(addr & 0x0FFF)
+            }
+            0xF000..=0xF7FF => {
+                usize::from(self.console.z80_banks[0]) * 0x0800 + usize::from(addr & 0x07FF)
+            }
+            0xF800..=0xFFFF => unreachable!(),
+        };
+        rom[off % rom.len()]
+    }
+
+    fn write(&mut self, addr: u16, value: u8, _at: u64) {
+        if let Media::Cd(cd) = &mut self.console.media {
+            cd.z80_ram[usize::from(addr)] = value;
+            return;
+        }
+        if addr >= 0xF800 {
+            self.console.z80_ram[usize::from(addr - 0xF800)] = value;
+        }
+    }
+
+    fn input(&mut self, port: u16, _at: u64) -> u8 {
+        match (port & 0xFF) as u8 {
+            0x00 => self.console.sound_cmd,
+            0x04..=0x07 => self.console.ym.read_port((port & 3) as u8),
+            0x08 => {
+                self.console.z80_banks[0] = (port >> 8) as u8;
+                0xFF
+            }
+            0x09 => {
+                self.console.z80_banks[1] = (port >> 8) as u8;
+                0xFF
+            }
+            0x0A => {
+                self.console.z80_banks[2] = (port >> 8) as u8;
+                0xFF
+            }
+            0x0B => {
+                self.console.z80_banks[3] = (port >> 8) as u8;
+                0xFF
+            }
+            _ => 0xFF,
+        }
+    }
+
+    fn output(&mut self, port: u16, value: u8, _at: u64) -> u32 {
+        match (port & 0xFF) as u8 {
+            0x00 => {
+                self.console.sound_cmd = 0;
+                self.console.z80_nmi_pending = false;
+            }
+            0x04..=0x07 => self.console.ym.write_port((port & 3) as u8, value),
+            0x08 => self.console.z80_nmi_enabled = true,
+            0x0C => self.console.sound_reply = value,
+            0x18 => self.console.z80_nmi_enabled = false,
+            _ => {}
+        }
+        0
+    }
+
+    fn int(&mut self, _at: u64) -> bool {
+        self.console.ym.irq()
+    }
+
+    fn next_interrupt(&mut self, at: u64) -> u64 {
+        if self.console.ym.irq() { at } else { at + 64 }
+    }
+
+    fn nmi(&mut self, _at: u64) -> bool {
+        if self.console.z80_nmi_pending {
+            self.console.z80_nmi_pending = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn next_nmi(&mut self, at: u64) -> u64 {
+        if self.console.z80_nmi_pending { at } else { u64::MAX }
+    }
+}
+
+impl Stateful for Console {
+    /// Complete Neo Geo console savestate (version 1).
+    fn state(&mut self, io: &mut StateIo) {
+        io.section(*b"NGEM", 1, |io, _| {
+            self.m68k.state(io);
+            self.z80.state(io);
+            self.lspc.state(io);
+            self.ym.state(io);
+            self.rtc.state(io);
+            self.work_ram.state(io);
+            self.z80_ram.state(io);
+            self.mvs_sram.state(io);
+            self.memcard.state(io);
+            self.pvc.ram.state(io);
+            self.bios_vectors.state(io);
+            self.sram_locked.state(io);
+            self.card_lock1.state(io);
+            self.card_lock2.state(io);
+            self.card_bank.state(io);
+            let mut p_bank = self.p_bank_offset as u32;
+            p_bank.state(io);
+            if io.loading() {
+                self.p_bank_offset = p_bank as usize;
+            }
+            self.z80_banks.state(io);
+            self.sound_cmd.state(io);
+            self.sound_reply.state(io);
+            self.z80_nmi_enabled.state(io);
+            self.z80_nmi_pending.state(io);
+            self.cold_boot_irq.state(io);
+            self.watchdog_frames.state(io);
+            self.watchdog_armed.state(io);
+            self.ym_cycle_rem.state(io);
+            if let Media::Cd(cd) = &mut self.media {
+                cd.state(io);
+            }
+            if io.loading() {
+                self.frame_m68k_start = self.m68k.cycles();
+                self.next_line_cycle = self.frame_m68k_start + M68K_CYCLES_PER_LINE;
+                self.audio_phase = 0.0;
+                self.audio_out.clear();
+            }
+        });
+    }
+}
