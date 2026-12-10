@@ -13,3 +13,4 @@
 # Hardware and formats
 
 - [The hardware](hw/README.md)
+- [Processors (MC68000 and Z80)](hw/cpu.md)

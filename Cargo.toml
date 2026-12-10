@@ -15,6 +15,10 @@ homepage = "https://emuforge.org/emulators/ngemu/"
 # Released as binaries from GitHub, not as crates.
 publish = false
 
+[workspace.dependencies]
+# Shared crates from emuforge/forge, pinned to a commit.
+forge-state = { git = "https://github.com/emuforge/forge", rev = "9acc346ac0fef225291496e480fd5d2757222bb9" }
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "warn"
