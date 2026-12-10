@@ -23,3 +23,6 @@ list.
 - **One core for MVS, AES, and CD / CDZ**, with a setting to switch cartridges
   between MVS arcade mode and AES home console mode across Japan, USA, and
   Europe regions.
+- **Two rounds of bit-for-bit verified core optimization** (`2.37×` cumulative
+  speedup across six MVS and CD benchmark titles, running 1,862 to 2,939 fps on
+  a Ryzen 9 5950X; see [Performance](performance.md)).
