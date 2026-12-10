@@ -34,8 +34,8 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     for _ in 12..25 {
         a.vec_label("exc_rte");
     }
-    a.vec_label("sys_int1"); // 25: Level 1 autovector (VBlank on MVS/AES)
-    a.vec_label("sys_int2"); // 26: Level 2 autovector (LSPC2 Timer/HBlank)
+    a.vec_label("jt_sys_int1"); // 25: Level 1 autovector (VBlank -> JMP stub at $C00438)
+    a.vec_label("jt_sys_int2"); // 26: Level 2 autovector (LSPC2 Timer -> JMP stub at $C0043E)
     a.vec_label("sys_int3"); // 27: Level 3 autovector (Cold boot)
     for _ in 28..64 {
         a.vec_label("exc_rte");
@@ -60,7 +60,9 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.jmp_label("exc_rte"); // $C00426
     a.jmp_label("exc_rte"); // $C0042C
     a.jmp_label("exc_rte"); // $C00432
+    a.label("jt_sys_int1");
     a.jmp_label("sys_int1"); // $C00438: SYSTEM_INT1
+    a.label("jt_sys_int2");
     a.jmp_label("sys_int2"); // $C0043E: SYSTEM_INT2
     a.jmp_label("sys_return"); // $C00444: SYSTEM_RETURN
     a.jmp_label("sys_io"); // $C0044A: SYSTEM_IO
@@ -240,6 +242,8 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.move_b_imm_abs(0x02, 0x0010_FDAE); // BIOS_USER_REQUEST = 2 (Demo)
     a.move_b_imm_abs(0x01, 0x0010_FDAF); // BIOS_USER_MODE = 1 (Title/Demo)
     a.move_b_imm_abs(0x80, 0x0010_FD80); // Hand VBlank to game for Demo/Title
+    a.move_l_imm_abs(0x0010_FF00, 0x0010_FDBE); // Restore BIOS_MESS_POINT
+    a.clr_b_abs(0x0010_FDC2); // BIOS_MESS_BUSY = 0
     a.move_w_imm_abs(0x0007, 0x003C_000C);
     a.move_imm_sr(0x2700); // Enter USER(2) with IRQs masked; game enables IRQs once ready
     a.jmp_abs(0x0000_0122);
@@ -249,6 +253,8 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.move_b_imm_abs(0x02, 0x0010_FDAE);
     a.move_b_imm_abs(0x01, 0x0010_FDAF);
     a.move_b_imm_abs(0x80, 0x0010_FD80); // Hand VBlank to game for Demo/Title
+    a.move_l_imm_abs(0x0010_FF00, 0x0010_FDBE); // Restore BIOS_MESS_POINT
+    a.clr_b_abs(0x0010_FDC2); // BIOS_MESS_BUSY = 0
     a.move_w_imm_abs(0x0007, 0x003C_000C);
     a.move_imm_sr(0x2700);
     a.jmp_abs(0x0000_0122);

@@ -55,9 +55,9 @@ pub fn build_cd_bios(region: u8) -> Vec<u8> {
     for _ in 2..25 {
         a.vec_label("cd_rte");
     }
-    a.vec_label("cd_irq1"); // 25: Level 1 = CD Decoder IRQ
-    a.vec_label("cd_irq2"); // 26: Level 2 = VBlank IRQ
-    a.vec_label("cd_irq3"); // 27: Level 3 = CD Drive IRQ
+    a.vec_label("jt_sys_int2"); // 25: Level 1 = CD Decoder IRQ (points to JMP stub at $C0043E)
+    a.vec_label("jt_sys_int1"); // 26: Level 2 = VBlank IRQ (points to JMP stub at $C00438)
+    a.vec_label("jt_cd_irq3"); // 27: Level 3 = CD Drive IRQ (points to JMP stub)
     for _ in 28..64 {
         a.vec_label("cd_rte");
     }
@@ -78,7 +78,9 @@ pub fn build_cd_bios(region: u8) -> Vec<u8> {
     a.jmp_label("cd_rte"); // $C00426
     a.jmp_label("cd_rte"); // $C0042C
     a.jmp_label("cd_rte"); // $C00432
+    a.label("jt_sys_int1");
     a.jmp_label("cd_irq2"); // $C00438: SYSTEM_INT1 (VBlank on CD)
+    a.label("jt_sys_int2");
     a.jmp_label("cd_irq1"); // $C0043E: SYSTEM_INT2
     a.jmp_label("cd_sys_return"); // $C00444: SYSTEM_RETURN
     a.jmp_label("cd_sys_io"); // $C0044A: SYSTEM_IO
@@ -132,6 +134,9 @@ pub fn build_cd_bios(region: u8) -> Vec<u8> {
     a.move_w_imm_abs(0x0020, 0x00FF_000E); // Ack CD Decoder IRQ
     a.rte();
 
+    a.label("jt_cd_irq3");
+    a.jmp_label("cd_irq3");
+
     a.label("cd_irq3");
     a.move_w_imm_abs(0x0010, 0x00FF_000E); // Ack CD Drive IRQ
     a.rte();
@@ -139,6 +144,8 @@ pub fn build_cd_bios(region: u8) -> Vec<u8> {
     a.label("cd_irq2");
     a.push_all();
     a.move_w_imm_abs(0x0004, 0x003C_000C); // Ack VBlank IRQ
+    a.addq_b_abs(1, 0x0010_FE8B); // BIOS VBlank frame counter
+    a.clr_b_abs(0x0010_FE8C); // Clear BIOS VBlank wait flag
     a.move_b_imm_abs(0x00, 0x0030_0001); // Kick watchdog
     a.move_b_imm_abs(0x01, 0x0010_F6D9); // CDDA / CD drive ready flag
     a.jsr_label("cd_mess_out");
@@ -181,7 +188,9 @@ pub fn build_cd_bios(region: u8) -> Vec<u8> {
     a.move_b_imm_abs(0x00, 0x0010_FD82); // Non-MVS
     a.move_b_imm_abs(region.min(2), 0x0010_FD83); // Region
     a.move_b_imm_abs(0x01, 0x0010_FD94); // P1STATUS = normal controller
+    a.move_b_imm_abs(0x08, 0x0010_FD99); // P1TIMER = initial auto-repeat timer
     a.move_b_imm_abs(0x01, 0x0010_FD9A); // P2STATUS = normal controller
+    a.move_b_imm_abs(0x08, 0x0010_FD9F); // P2TIMER = initial auto-repeat timer
     a.move_b_imm_abs(0x01, 0x0010_F6D9); // CDDA / CD drive ready flag
     a.move_l_imm_abs(0x0010_FF00, 0x0010_FDBE); // BIOS_MESS_POINT = BIOS_MESS_BUFFER
     a.clr_b_abs(0x0010_FDC2); // BIOS_MESS_BUSY = 0
@@ -236,13 +245,17 @@ pub fn build_cd_bios(region: u8) -> Vec<u8> {
     a.move_b_imm_abs(0x01, 0x0010_FDAF);
     a.move_b_imm_abs(0x80, 0x0010_FD80); // Hand VBlank to game for Demo/Title
     a.move_b_imm_abs(0x01, 0x0010_F6D9); // CDDA / CD drive ready flag
+    a.move_l_imm_abs(0x0010_FF00, 0x0010_FDBE); // Restore BIOS_MESS_POINT (Data East titles clear it in USER 0)
+    a.clr_b_abs(0x0010_FDC2); // BIOS_MESS_BUSY = 0
     a.move_w_imm_abs(0x0007, 0x003C_000C);
     a.move_imm_sr(0x2700); // Enter USER(2) with IRQs masked; game enables IRQs once ready
     a.jmp_abs(0x0000_0122);
 
-    // SYSTEM_IO on CD (polls P1/P2 controllers & Start/Select).
+    // SYSTEM_IO on CD (polls P1/P2 controllers with auto-repeat & Start/Select).
     a.label("cd_sys_io");
     a.push_regs(0xE000); // Save D0-D2
+    a.move_b_imm_abs(0x01, 0x0010_F6D9); // Keep CDDA / CD drive ready flag asserted
+    // Player 1 ($300000 -> $10FD95..$10FD99)
     a.move_b_abs_d(0x0030_0000, 0);
     a.not_b_d(0);
     a.move_b_abs_d(0x0010_FD96, 1);
@@ -252,9 +265,22 @@ pub fn build_cd_bios(region: u8) -> Vec<u8> {
     a.not_b_d(2);
     a.and_b_d_d(0, 2);
     a.move_b_d_abs(2, 0x0010_FD97);
+    a.cmp_b_d_d(1, 0);
+    a.beq("cd_io_p1_same");
     a.move_b_d_abs(2, 0x0010_FD98);
-    a.move_b_imm_abs(0x01, 0x0010_FD94);
+    a.move_b_imm_abs(0x10, 0x0010_FD99);
+    a.bra("cd_io_p2");
+    a.label("cd_io_p1_same");
+    a.subq_b_abs(1, 0x0010_FD99);
+    a.beq("cd_io_p1_fire");
+    a.clr_b_abs(0x0010_FD98);
+    a.bra("cd_io_p2");
+    a.label("cd_io_p1_fire");
+    a.move_b_d_abs(0, 0x0010_FD98);
+    a.move_b_imm_abs(0x08, 0x0010_FD99);
 
+    // Player 2 ($340000 -> $10FD9B..$10FD9F)
+    a.label("cd_io_p2");
     a.move_b_abs_d(0x0034_0000, 0);
     a.not_b_d(0);
     a.move_b_abs_d(0x0010_FD9C, 1);
@@ -264,9 +290,21 @@ pub fn build_cd_bios(region: u8) -> Vec<u8> {
     a.not_b_d(2);
     a.and_b_d_d(0, 2);
     a.move_b_d_abs(2, 0x0010_FD9D);
+    a.cmp_b_d_d(1, 0);
+    a.beq("cd_io_p2_same");
     a.move_b_d_abs(2, 0x0010_FD9E);
-    a.move_b_imm_abs(0x01, 0x0010_FD9A);
+    a.move_b_imm_abs(0x10, 0x0010_FD9F);
+    a.bra("cd_io_status_b");
+    a.label("cd_io_p2_same");
+    a.subq_b_abs(1, 0x0010_FD9F);
+    a.beq("cd_io_p2_fire");
+    a.clr_b_abs(0x0010_FD9E);
+    a.bra("cd_io_status_b");
+    a.label("cd_io_p2_fire");
+    a.move_b_d_abs(0, 0x0010_FD9E);
+    a.move_b_imm_abs(0x08, 0x0010_FD9F);
 
+    a.label("cd_io_status_b");
     a.move_b_abs_d(0x0038_0000, 0);
     a.not_b_d(0);
     a.andi_b_d(0x0F, 0);
@@ -302,43 +340,51 @@ pub fn build_cd_bios(region: u8) -> Vec<u8> {
     a.move_b_imm_abs(0x00, 0x0010_FDC6);
     a.rts();
 
-    // FIX_CLEAR & LSP_1st (fast register-indirect VRAM writes)
+    // FIX_CLEAR & LSP_1st (matching MVS/AES boundary contract)
     a.label("cd_fix_clear");
-    a.push_regs(0xC080); // Save D0, D1, A0
-    a.clr_b_abs(0x0010_FCEF);
+    a.move_b_imm_abs(0xFF, 0x0010_FCEF);
     a.lea_abs(0x003C_0002, 0);
     a.move_w_imm_abs(0x7000, 0x003C_0000);
     a.move_w_imm_abs(0x0001, 0x003C_0004);
-    a.move_w_imm_d(0x00FF, 1);
-    a.move_w_imm_d(1279, 0);
-    a.label("cd_fix_loop");
-    a.move_w_d_ind(1, 0);
-    a.dbra(0, "cd_fix_loop");
-    a.pop_regs(0x0103);
+    a.move_l_imm_d(0x0000_0020, 0);
+    a.move_w_imm_d(31, 1);
+    a.label("cd_fix_col0");
+    a.move_w_d_ind(0, 0);
+    a.dbra(1, "cd_fix_col0");
+    a.move_l_imm_d(0x0000_00FF, 0);
+    a.move_w_imm_d(1215, 1);
+    a.label("cd_fix_mid");
+    a.move_w_d_ind(0, 0);
+    a.dbra(1, "cd_fix_mid");
+    a.move_l_imm_d(0x0000_0020, 0);
+    a.move_w_imm_d(31, 1);
+    a.label("cd_fix_col39");
+    a.move_w_d_ind(0, 0);
+    a.dbra(1, "cd_fix_col39");
     a.rts();
 
     a.label("cd_lsp_1st");
-    a.push_regs(0xC080); // Save D0, D1, A0
     a.lea_abs(0x003C_0002, 0);
     a.move_w_imm_abs(0x8000, 0x003C_0000);
     a.move_w_imm_abs(0x0001, 0x003C_0004);
-    a.move_w_imm_d(0x0FFF, 1);
-    a.move_w_imm_d(0x01FF, 0);
+    a.move_l_imm_d(0x0000_0FFF, 0);
+    a.move_w_imm_d(0x01FF, 1);
     a.label("cd_lsp2");
-    a.move_w_d_ind(1, 0);
-    a.dbra(0, "cd_lsp2");
+    a.move_w_d_ind(0, 0);
+    a.dbra(1, "cd_lsp2");
     a.move_w_imm_abs(0x8200, 0x003C_0000);
-    a.moveq(0, 1);
-    a.move_w_imm_d(0x01FF, 0);
+    a.moveq(0, 0);
+    a.move_w_imm_d(0x01FF, 1);
     a.label("cd_lsp3");
-    a.move_w_d_ind(1, 0);
-    a.dbra(0, "cd_lsp3");
+    a.move_w_d_ind(0, 0);
+    a.dbra(1, "cd_lsp3");
     a.move_w_imm_abs(0x8400, 0x003C_0000);
-    a.move_w_imm_d(0x01FF, 0);
+    a.move_l_imm_d(0x0000_BE00, 0);
+    a.move_w_imm_d(0x01FF, 1);
     a.label("cd_lsp4");
-    a.move_w_d_ind(1, 0);
-    a.dbra(0, "cd_lsp4");
-    a.pop_regs(0x0103);
+    a.move_w_d_ind(0, 0);
+    a.dbra(1, "cd_lsp4");
+    a.move_l_imm_d(0x0000_00FF, 0);
     a.rts();
 
     a.label("cd_mess_out");

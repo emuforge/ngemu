@@ -753,6 +753,7 @@ impl Console {
                 if let Media::Cd(cd) = &mut self.media {
                     cd.cdda_command(cmd);
                 }
+                self.poke_byte_68k(0x0010_F6D9, 1);
             }
             cd_svc::VIDEO_EN => {
                 let flags = self.m68k.d[0] as u8;
@@ -778,8 +779,11 @@ impl Console {
                 }
                 if let Media::Cd(cd) = &mut self.media {
                     let off = dst as usize;
-                    match zone {
-                        0 | 7 => {
+                    // Low nibble selects DRAM zone (0=PRG, 1=FIX, 2=SPR, 3=Z80, 4=PCM,
+                    // 5=PAT, 7=OBJ/SPR, 8=A** PRG); upper flag bits (e.g. $13 for Z80
+                    // live upload in Windjammers) select alternate transfer flags.
+                    match zone & 0x0F {
+                        0 | 8 => {
                             let end = (off + data.len()).min(cd.prg_ram.len());
                             if off < end {
                                 cd.prg_ram[off..end].copy_from_slice(&data[..end - off]);
@@ -795,7 +799,7 @@ impl Console {
                                 }
                             }
                         }
-                        2 => cd.write_spr_bytes(bank, dst, &data),
+                        2 | 7 => cd.write_spr_bytes(bank, dst, &data),
                         3 => {
                             let end = (off + data.len()).min(cd.z80_ram.len());
                             if off < end {
@@ -959,7 +963,11 @@ impl Console {
             return;
         }
         let end_ptr = self.peek_long_68k(BIOS_MESS_POINT);
-        if !(BIOS_MESS_BUFFER..=0x0011_0000).contains(&end_ptr) || end_ptr == BIOS_MESS_BUFFER {
+        if !(BIOS_MESS_BUFFER..=0x0011_0000).contains(&end_ptr) {
+            self.poke_long_68k(BIOS_MESS_POINT, BIOS_MESS_BUFFER);
+            return;
+        }
+        if end_ptr == BIOS_MESS_BUFFER {
             return;
         }
 
@@ -1351,14 +1359,18 @@ impl Console {
             0x114 => self.lspc.fix_enabled = (val & 1) == 0,
             0x118 => self.lspc.video_enabled = (val & 1) != 0,
             0x060 => {
-                let trigger = (val & 0x0040) != 0;
+                // $FF0061 REG_STARTDMA: bit 6 triggers DMA using the mode set in $FF007E.
+                if (val & 0x0040) != 0
+                    && let Media::Cd(cd) = &mut self.media
+                {
+                    let bank = usize::from(self.lspc.palette_bank & 1);
+                    cd.run_dma(&mut *self.work_ram, &mut self.lspc.palette_ram[bank]);
+                    self.lspc.rebuild_palette_cache_bank(bank);
+                }
+            }
+            0x07E => {
                 if let Media::Cd(cd) = &mut self.media {
                     cd.dma_mode = val;
-                    if trigger {
-                        let bank = usize::from(self.lspc.palette_bank & 1);
-                        cd.run_dma(&mut *self.work_ram, &mut self.lspc.palette_ram[bank]);
-                        self.lspc.rebuild_palette_cache_bank(bank);
-                    }
                 }
             }
             _ => {
@@ -2174,5 +2186,44 @@ mod tests {
         c.poke_byte_68k(0x0010_FDC4, 1);
         c.execute_card_op();
         assert_eq!(c.peek_byte_68k(0x0010_FDC6), 0x82);
+
+        // Zeroed BIOS_MESS_POINT must be restored to $10FF00 by execute_mess_out.
+        c.poke_long_68k(0x0010_FDBE, 0);
+        c.execute_mess_out();
+        assert_eq!(c.peek_long_68k(0x0010_FDBE), 0x0010_FF00);
+    }
+
+    #[test]
+    fn cd_bios_vector_26_points_to_jmp_stub_and_upload_zone_masks_flags() {
+        let cd_bios = ng_bios::build_cd_bios(1);
+        let vec26 =
+            u32::from_be_bytes([cd_bios[0x68], cd_bios[0x69], cd_bios[0x6A], cd_bios[0x6B]]);
+        assert_eq!(vec26, 0x00C0_0438, "CD BIOS vector 26 must point to SYSTEM_INT1 JMP stub");
+        let stub_off = (vec26 - 0x00C0_0000) as usize;
+        assert_eq!(
+            u16::from_be_bytes([cd_bios[stub_off], cd_bios[stub_off + 1]]),
+            0x4EF9,
+            "CD BIOS vector 26 target must begin with JMP abs.L ($4EF9)"
+        );
+
+        // BIOSF_UPLOAD with BIOS_UPZONE = $13 (low nibble 3 = Z80) must upload to Z80 RAM.
+        let mut c = Console::new();
+        let cue = "FILE \"t.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n";
+        let disc = forge_disc::Disc::from_cue(cue, |_| {
+            Ok(Box::new(std::io::Cursor::new(vec![0u8; 2352 * 20])))
+        })
+        .unwrap();
+        c.media = Media::Cd(Box::new(CdHardware::new(disc).unwrap()));
+        c.poke_byte_68k(0x0007_A000, 0xAA);
+        c.poke_byte_68k(0x0007_A001, 0x55);
+        c.poke_byte_68k(0x0010_FEDA, 0x13); // Z80 with upper flag bit set
+        c.poke_byte_68k(0x0010_FEDB, 0x00);
+        c.poke_long_68k(0x0010_FEF4, 0x0000_D200);
+        c.poke_long_68k(0x0010_FEF8, 0x0007_A000);
+        c.poke_long_68k(0x0010_FEFC, 2);
+        c.m68k.d[7] = u32::from(ng_bios::cd_svc::UPLOAD);
+        c.handle_builtin_bios_service();
+        let Media::Cd(cd) = &c.media else { panic!("expected CD media") };
+        assert_eq!(&cd.z80_ram[0xD200..0xD202], &[0xAA, 0x55]);
     }
 }

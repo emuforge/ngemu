@@ -277,13 +277,13 @@ impl CdHardware {
         let off = offset as usize;
 
         match ext {
-            "PRG" | "OBJ" => {
+            "PRG" => {
                 let end = (off + data.len()).min(self.prg_ram.len());
                 if off < end {
                     self.prg_ram[off..end].copy_from_slice(&data[..end - off]);
                 }
             }
-            "SPR" => {
+            "SPR" | "OBJ" => {
                 self.write_spr_bytes(bank, offset, &data);
             }
             "PCM" => {
@@ -340,12 +340,12 @@ impl CdHardware {
 
     /// Handle `BIOSF_CDDACMD` (`D0.W` = `(cmd << 8) | bcd_track`).
     ///
-    /// Commands (NeoGeo Development Wiki, `BIOSF_CDDACMD`):
-    /// - `$00xx`: play track `xx` (BCD) once
-    /// - `$01xx`: play track `xx` (BCD) looping
-    /// - `$0200`: pause CDDA
-    /// - `$0300`: resume CDDA
-    /// - `$0400` / `$0600` / `$0700`: stop CDDA
+    /// Commands (NeoGeo Development Wiki, `Playing CDDA` / `BIOSF_CDDACMD`):
+    /// - `$00xx`: play track `xx` (BCD) looping
+    /// - `$01xx`: play track `xx` (BCD) once
+    /// - `$02xx`: pause CDDA
+    /// - `$03xx`: resume CDDA
+    /// - `$04xx`..=`$07xx`: stop CDDA (`> $07` ignored)
     pub fn cdda_command(&mut self, word: u16) {
         let cmd = (word >> 8) as u8;
         let bcd_track = (word & 0xFF) as u8;
@@ -367,15 +367,16 @@ impl CdHardware {
                     self.cdda_buf_valid = false;
                     self.cdda_playing = true;
                     self.cdda_paused = false;
-                    self.cdda_loop = cmd == 0x01;
+                    self.cdda_loop = cmd == 0x00;
                 }
             }
             0x02 => self.cdda_paused = true,
             0x03 => self.cdda_paused = false,
-            _ => {
+            0x04..=0x07 => {
                 self.cdda_playing = false;
                 self.cdda_paused = false;
             }
+            _ => {}
         }
     }
 
@@ -423,29 +424,70 @@ impl CdHardware {
         (l, r)
     }
 
-    /// Execute an LC8953 DMA transfer triggered by `$FF0061` bit 6.
+    /// Execute an LC8953 / NEO-GRC DMA transfer triggered by `$FF0061` bit 6
+    /// using the mode word written to `$FF007E` (`wiki.neogeodev.org/index.php/DMA`).
     pub fn run_dma(&mut self, work_ram: &mut [u8], palette_ram: &mut [u16; 0x1000]) {
-        // Basic word/long fill and memory-to-memory copies used by CD BIOS and games.
-        let count = (self.dma_len as usize).min(0x40_0000);
-        if count == 0 {
+        let count = (self.dma_len as usize).min(0x20_0000);
+        if count == 0 || self.dma_mode == 0 {
             return;
         }
-        let mode = self.dma_mode;
-        // Mode $FFDD / $FFCD = word/long fill; $FFFD / $FFED = copy PRG/upload.
-        let is_fill = (mode & 0x0020) == 0;
         let mut src = self.dma_src & 0x00FF_FFFF;
         let mut dst = self.dma_dst & 0x00FF_FFFF;
 
-        for _ in 0..count {
-            let word = if is_fill {
-                self.dma_val as u16
-            } else {
-                let w = self.dma_read_word(src, work_ram, palette_ram);
-                src = src.wrapping_add(2);
-                w
-            };
-            self.dma_write_word(dst, word, work_ram, palette_ram);
-            dst = dst.wrapping_add(2);
+        match self.dma_mode {
+            // $FFDD: 16-bit word fill (dma_val low 16 bits, dst += 2)
+            0xFFDD => {
+                let w = self.dma_val as u16;
+                for _ in 0..count {
+                    self.dma_write_word(dst, w, work_ram, palette_ram);
+                    dst = dst.wrapping_add(2);
+                }
+            }
+            // $FE6D / $FDDD: 32-bit long fill (dma_val 32 bits, dst += 4)
+            0xFE6D | 0xFDDD => {
+                let hi = (self.dma_val >> 16) as u16;
+                let lo = self.dma_val as u16;
+                for _ in 0..count {
+                    self.dma_write_word(dst, hi, work_ram, palette_ram);
+                    self.dma_write_word(dst.wrapping_add(2), lo, work_ram, palette_ram);
+                    dst = dst.wrapping_add(4);
+                }
+            }
+            // $FFCD / $FECD / $FDCD: 16-bit word copy (src += 2, dst += 2)
+            0xFFCD | 0xFECD | 0xFDCD => {
+                for _ in 0..count {
+                    let w = self.dma_read_word(src, work_ram, palette_ram);
+                    self.dma_write_word(dst, w, work_ram, palette_ram);
+                    src = src.wrapping_add(2);
+                    dst = dst.wrapping_add(2);
+                }
+            }
+            // $FFED / $FE3D / $FFFD: 32-bit long copy (src += 4, dst += 4)
+            0xFFED | 0xFE3D | 0xFFFD => {
+                for _ in 0..count {
+                    let hi = self.dma_read_word(src, work_ram, palette_ram);
+                    let lo = self.dma_read_word(src.wrapping_add(2), work_ram, palette_ram);
+                    self.dma_write_word(dst, hi, work_ram, palette_ram);
+                    self.dma_write_word(dst.wrapping_add(2), lo, work_ram, palette_ram);
+                    src = src.wrapping_add(4);
+                    dst = dst.wrapping_add(4);
+                }
+            }
+            // Fallback for other documented microcode variants: bit 4 = fill vs copy.
+            mode => {
+                let is_fill = (mode & 0x0010) != 0 && (mode & 0x0020) == 0;
+                for _ in 0..count {
+                    let word = if is_fill {
+                        self.dma_val as u16
+                    } else {
+                        let w = self.dma_read_word(src, work_ram, palette_ram);
+                        src = src.wrapping_add(2);
+                        w
+                    };
+                    self.dma_write_word(dst, word, work_ram, palette_ram);
+                    dst = dst.wrapping_add(2);
+                }
+            }
         }
     }
 
@@ -685,5 +727,42 @@ mod tests {
         let cd_row = [0xB1, 0xB0, 0xB3, 0xB2];
         write_spr_swapped(&mut spr_ram, 4, &cd_row);
         assert_eq!(&spr_ram[4..8], &[0xB0, 0xB1, 0xB2, 0xB3]);
+    }
+
+    #[test]
+    fn cd_dma_dispatches_mode_register_word_and_long_ops() {
+        let cue = "FILE \"t.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n";
+        let disc = forge_disc::Disc::from_cue(cue, |_| {
+            Ok(Box::new(std::io::Cursor::new(vec![0u8; 2352 * 20])))
+        })
+        .unwrap();
+        let mut cd = CdHardware::new(disc).unwrap();
+        let mut work_ram = vec![0u8; 0x10000];
+        let mut pal = [0u16; 0x1000];
+
+        // $FFDD: 16-bit word fill into PRG RAM
+        cd.dma_mode = 0xFFDD;
+        cd.dma_dst = 0x0000_1000;
+        cd.dma_val = 0x1234_ABCD;
+        cd.dma_len = 2;
+        cd.run_dma(&mut work_ram, &mut pal);
+        assert_eq!(&cd.prg_ram[0x1000..0x1004], &[0xAB, 0xCD, 0xAB, 0xCD]);
+
+        // $FDDD: 32-bit long fill into PRG RAM
+        cd.dma_mode = 0xFDDD;
+        cd.dma_dst = 0x0000_1010;
+        cd.dma_val = 0xDEAD_BEEF;
+        cd.dma_len = 2;
+        cd.run_dma(&mut work_ram, &mut pal);
+        assert_eq!(&cd.prg_ram[0x1010..0x1018], &[0xDE, 0xAD, 0xBE, 0xEF, 0xDE, 0xAD, 0xBE, 0xEF]);
+
+        // $FFED: 32-bit long copy from PRG RAM to palette RAM
+        cd.dma_mode = 0xFFED;
+        cd.dma_src = 0x0000_1010;
+        cd.dma_dst = 0x0040_0000;
+        cd.dma_len = 1;
+        cd.run_dma(&mut work_ram, &mut pal);
+        assert_eq!(pal[0], 0xDEAD);
+        assert_eq!(pal[1], 0xBEEF);
     }
 }

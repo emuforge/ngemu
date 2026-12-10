@@ -116,7 +116,18 @@ refinements:
 - `LSP_1st` (`$C004C8`): initialize `SCB4` (`$8400..$85FF`) to `$BE00`
   (`X = 380` off-screen right) alongside `SCB2 = $0FFF` and `SCB3 = $0000`
   (*Alpha Mission II*, *Bakatonosama Mahjong Manyuuki*).
-- `MESS_OUT` (`$C004CE`): executes queued `BIOS_MESS_BUFFER` (`$10FF00` to
-  `BIOS_MESS_POINT` `$10FDBE`) command lists (Commands `$00–$0D`, respecting
-  `BIOS_MESS_BUSY` `$10FDC2`), verified memory-identical across 845 calls on
-  *Windjammers*.
+- `MESS_OUT` (`$C004CE`) and `SYSTEM_RETURN` (`$C00444`): `SYSTEM_RETURN`
+  restores `BIOS_MESS_POINT` (`$10FDBE`) to `$10FF00` and clears
+  `BIOS_MESS_BUSY` (`$10FDC2`), and `MESS_OUT` executes queued
+  `BIOS_MESS_BUFFER` (`$10FF00` to `$10FDBE`) command lists (Commands
+  `$00–$0D`, respecting `BIOS_MESS_BUSY`) while resetting any out-of-range
+  `BIOS_MESS_POINT` back to `$10FF00` (verified memory-identical across 845
+  calls on *Windjammers*, and preventing Data East titles such as *Magical Drop
+  2* and *Windjammers* that clear `$10FDBE` during `USER(0)` from overwriting
+  PRG DRAM exception vectors `$000060..$00006F` on Neo Geo CD).
+- Neo Geo CD BIOS parity (`crates/ng-bios/src/cd.rs`): applies the same
+  `SYSTEM_INT1` (`$10FE8B`/`$10FE8C`), `SYSTEM_IO` auto-repeat, `FIX_CLEAR`,
+  and `LSP_1st` contracts to the built-in CD BIOS, and points exception vectors
+  25 and 26 (`$C00064`/`$C00068`) to the `JMP abs.L` jump-table stubs at
+  `$C0043E`/`$C00438` so titles that inspect `2([$C00068])` read a valid
+  handler address.

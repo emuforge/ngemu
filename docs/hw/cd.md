@@ -23,8 +23,10 @@ backup RAM (`crates/ngemu-core/src/cd.rs`).
     LSPC2 VBlank (vector 26 / `$000068`), `IPL 2` = CD decoder/drive IRQs
     (vectors 21–23 / `$000054–$00005C`), and `IPL 3` = LSPC2 Timer (vector 25 /
     `$000064`).
-  - `$FF0061–$FF0073`: LC8953 DMA controller (mode/trigger, source, destination,
-    fill value, length).
+  - `$FF0061` (`REG_STARTDMA`, bit 6 trigger), `$FF0064–$FF0073` (source,
+    destination, fill value, length), and `$FF007E` (`REG_DMAMODE`, microcode
+    word selecting 16/32-bit fill or copy such as `$FFDD`, `$FDDD`/`$FE6D`,
+    `$FFCD`, and `$FFED`): LC8953 / NEO-GRC DMA controller.
   - `$FF0101` / `$FF0103`: LC8951 CDC register index and data.
   - `$FF0105`: `REG_TRANSAREA` (0 = SPR, 1 = PCM, 4 = Z80, 5 = FIX).
   - `$FF0111` (`REG_DISBLSPR`, active-high disable), `$FF0115` (`REG_DISBLFIX`,
@@ -37,15 +39,19 @@ backup RAM (`crates/ngemu-core/src/cd.rs`).
 
 Disc images (`.cue`/`.bin`, `.chd`, and `.zip`-wrapped images) are opened via
 `forge-disc`. On boot, the built-in CD BIOS reads `IPL.TXT` from the ISO-9660
-root directory (sector 16 PVD → root directory records) and loads `.PRG`,
-`.SPR`, `.PCM`, `.FIX`, `.Z80`, `.PAT` (10-byte Z80 sound sample table patch
-records), and `.OBJ` files into the corresponding DRAM zones. Runtime
+root directory (sector 16 PVD -> root directory records) and loads `.PRG`,
+`.A80`/`.ACM`/`.AAT` (PRG DRAM), `.SPR`/`.OBJ` (Sprite DRAM), `.PCM` (ADPCM
+DRAM), `.FIX` (Fix DRAM), `.Z80` (Z80 DRAM), and `.PAT` (10-byte Z80 sound
+sample table patch records) files into the corresponding DRAM zones. Runtime
 `BIOSF_LOADFILE` / `BIOSF_LOADFILEX` parse each entry as a NUL-terminated 8.3
 filename immediately followed by a 1-byte bank, optional 1-byte alignment pad,
-and 32-bit offset; `BIOSF_UPLOAD` reads `BIOS_UPZONE` (`$10FEDA`), `BIOS_UPBANK`
-(`$10FEDB`), `BIOS_UPDEST` (`$10FEF4`), `BIOS_UPSRC` (`$10FEF8`), and
-`BIOS_UPSIZE` (`$10FEFC`). CDDA audio tracks (44,100 Hz 16-bit LE stereo) are
-streamed and mixed directly with YM2610 audio.
+and 32-bit offset; `BIOSF_UPLOAD` reads `BIOS_UPZONE` (`$10FEDA`, low nibble
+`0`/`8` = PRG, `1` = FIX, `2`/`7` = SPR/OBJ, `3` = Z80, `4` = PCM, `5` = PAT,
+ignoring upper transfer flag bits such as `$13`), `BIOS_UPBANK` (`$10FEDB`),
+`BIOS_UPDEST` (`$10FEF4`), `BIOS_UPSRC` (`$10FEF8`), and `BIOS_UPSIZE`
+(`$10FEFC`). CDDA audio tracks (44,100 Hz 16-bit LE stereo) are streamed via
+`BIOSF_CDDACMD` (`$00xx` loop, `$01xx` play once, `$02xx` pause, `$03xx`
+resume, `$04xx`..`$07xx` stop) and mixed directly with YM2610 audio.
 
 ## Sources and known simplifications
 
