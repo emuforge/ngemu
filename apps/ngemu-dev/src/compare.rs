@@ -16,7 +16,7 @@ pub struct NeoGeoWatched {
     /// Console running with the developer's own BIOS dump installed.
     pub console: Console,
     /// Built-in replacement BIOS image to swap in for each tested call.
-    pub ours: Vec<u8>,
+    pub ours: std::sync::Arc<[u8]>,
 }
 
 impl Watched for NeoGeoWatched {
@@ -95,6 +95,14 @@ impl Watched for NeoGeoWatched {
     }
 
     fn memories(&self) -> Vec<Memory<'_>> {
+        let mut fix = Vec::with_capacity(0x800 * 2);
+        for &w in &self.console.lspc.vram_low[0x7000..0x7800] {
+            fix.extend_from_slice(&w.to_be_bytes());
+        }
+        let mut scb = Vec::with_capacity(0x800 * 2);
+        for &w in self.console.lspc.vram_high.iter() {
+            scb.extend_from_slice(&w.to_be_bytes());
+        }
         vec![
             Memory {
                 name: "wram",
@@ -108,14 +116,37 @@ impl Watched for NeoGeoWatched {
                 base: 0x00D0_0000,
                 bytes: Cow::Borrowed(self.console.mvs_sram.as_slice()),
                 stack: false,
-                followed: false,
+                followed: true,
+            },
+            Memory {
+                name: "fix",
+                base: 0x0000_7000,
+                bytes: Cow::Owned(fix),
+                stack: false,
+                followed: true,
+            },
+            Memory {
+                name: "scb",
+                base: 0x0000_8000,
+                bytes: Cow::Owned(scb),
+                stack: false,
+                followed: true,
             },
         ]
     }
 
     fn take_memory(&mut self, name: &str, from: &Self) {
-        if name == "wram" {
-            self.console.work_ram.copy_from_slice(from.console.work_ram.as_slice());
+        match name {
+            "wram" => self.console.work_ram.copy_from_slice(from.console.work_ram.as_slice()),
+            "sram" => self.console.mvs_sram.copy_from_slice(from.console.mvs_sram.as_slice()),
+            "fix" => {
+                self.console.lspc.vram_low[0x7000..0x7800]
+                    .copy_from_slice(&from.console.lspc.vram_low[0x7000..0x7800]);
+            }
+            "scb" => {
+                self.console.lspc.vram_high.copy_from_slice(from.console.lspc.vram_high.as_slice());
+            }
+            _ => {}
         }
     }
 

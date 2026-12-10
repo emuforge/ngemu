@@ -71,10 +71,13 @@ impl Upd4990a {
         let stb = (val & 0x04) != 0;
 
         if clk && !self.prev_clk {
-            // Rising edge of CLK: shift in command bit (or shift time register in mode 1).
+            // Rising edge of CLK: shift time register in mode 1, or shift in command bit.
+            // Per the NEC uPD4990A data sheet, bit 0 is already presented on DATA_OUT
+            // when STB latches Time Read; each CLK rising edge shifts right and presents
+            // the next bit.
             if self.command == 1 {
-                self.data_out = (self.shift_reg & 1) != 0;
                 self.shift_reg = (self.shift_reg >> 1) | (u64::from(data) << 47);
+                self.data_out = (self.shift_reg & 1) != 0;
             } else {
                 self.cmd_shift = (self.cmd_shift >> 1) | (u8::from(data) << 3);
             }
@@ -92,6 +95,21 @@ impl Upd4990a {
 
         self.prev_clk = clk;
         self.prev_stb = stb;
+    }
+
+    /// Return `[year, month, day, weekday, hour, minute, second]` in packed BCD,
+    /// matching the Neo Geo BIOS `READ_CALENDAR` layout (`$10FDD2..$10FDD8`).
+    pub fn bcd_calendar(&self) -> [u8; 7] {
+        let to_bcd = |v: u32| -> u8 { (((v / 10) << 4) | (v % 10)) as u8 };
+        [
+            0x95, // 1995
+            0x01, // January
+            0x01, // 1st
+            0x00, // Sunday
+            to_bcd((self.seconds / 3600) % 24),
+            to_bcd((self.seconds / 60) % 60),
+            to_bcd(self.seconds % 60),
+        ]
     }
 
     fn encode_bcd_time(&self) -> u64 {
@@ -119,5 +137,41 @@ impl Stateful for Upd4990a {
             self.seconds.state(io);
             self.sub_frames.state(io);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upd4990a_serial_read_presents_bit_0_before_shifting_on_clk() {
+        let mut rtc = Upd4990a::new();
+        let send_cmd = |rtc: &mut Upd4990a, cmd: u8| {
+            for bit in 0..4 {
+                let d = (cmd >> bit) & 1;
+                rtc.write_ctrl(d); // CLK=0, STB=0
+                rtc.write_ctrl(d | 0x02); // CLK=1 rising edge
+                rtc.write_ctrl(d);
+            }
+            rtc.write_ctrl(0x04); // STB=1 rising edge
+            rtc.write_ctrl(0x00);
+        };
+        send_cmd(&mut rtc, 3); // Time Read
+        send_cmd(&mut rtc, 1); // Time Shift
+        let mut bits = 0u64;
+        for i in 0..48 {
+            if rtc.data_out {
+                bits |= 1u64 << i;
+            }
+            rtc.write_ctrl(0x02); // CLK=1 shifts to next bit
+            rtc.write_ctrl(0x00);
+        }
+        assert_eq!(bits & 0xFF, 0x00); // sec
+        assert_eq!((bits >> 8) & 0xFF, 0x00); // min
+        assert_eq!((bits >> 16) & 0xFF, 0x12); // hour
+        assert_eq!((bits >> 24) & 0xFF, 0x01); // day
+        assert_eq!((bits >> 32) & 0xFF, 0x10); // Jan, Sun
+        assert_eq!((bits >> 40) & 0xFF, 0x95); // 1995
     }
 }

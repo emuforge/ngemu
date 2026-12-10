@@ -226,11 +226,11 @@ pub struct Lspc2 {
     /// True when system SFIX ROM is mapped instead of cartridge S-ROM (`$3A000A`/`$3A001A`).
     pub use_bios_fix: bool,
     /// Generated 64 KiB L0 vertical shrink table.
-    l0_table: Box<[u8; 65536]>,
+    l0_table: &'static [u8; 65536],
     /// Precomputed normal RGBA color lookup table.
-    color_lut: Box<[[u8; 4]; 65536]>,
+    color_lut: &'static [[u8; 4]; 65536],
     /// Precomputed shadow RGBA color lookup table.
-    shadow_lut: Box<[[u8; 4]; 65536]>,
+    shadow_lut: &'static [[u8; 4]; 65536],
     /// Cached normal RGBA colors for both palette banks (kept in sync with `palette_ram`).
     pal_rgba_normal: Box<[[[u8; 4]; 0x1000]; 2]>,
     /// Cached shadow RGBA colors for both palette banks (kept in sync with `palette_ram`).
@@ -259,8 +259,12 @@ impl Lspc2 {
     /// Create a newly powered-on LSPC2 video processor.
     #[must_use]
     pub fn new() -> Self {
-        let color_lut = build_color_lut(false);
-        let shadow_lut = build_color_lut(true);
+        static L0: std::sync::OnceLock<Box<[u8; 65536]>> = std::sync::OnceLock::new();
+        static COLOR: std::sync::OnceLock<Box<[[u8; 4]; 65536]>> = std::sync::OnceLock::new();
+        static SHADOW: std::sync::OnceLock<Box<[[u8; 4]; 65536]>> = std::sync::OnceLock::new();
+        let l0_table: &'static [u8; 65536] = L0.get_or_init(generate_l0_table);
+        let color_lut: &'static [[u8; 4]; 65536] = COLOR.get_or_init(|| build_color_lut(false));
+        let shadow_lut: &'static [[u8; 4]; 65536] = SHADOW.get_or_init(|| build_color_lut(true));
         let c0 = color_lut[0];
         let s0 = shadow_lut[0];
         Self {
@@ -286,7 +290,7 @@ impl Lspc2 {
             sprites_enabled: true,
             video_enabled: true,
             use_bios_fix: true,
-            l0_table: generate_l0_table(),
+            l0_table,
             color_lut,
             shadow_lut,
             pal_rgba_normal: Box::new([[c0; 0x1000]; 2]),
@@ -769,7 +773,7 @@ impl Lspc2 {
                     row_out,
                     &self.vram_low,
                     &self.active_sprites,
-                    &self.l0_table,
+                    self.l0_table,
                     self.auto_anim_disable,
                     self.auto_anim_counter,
                     &c_tiles,

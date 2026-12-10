@@ -84,7 +84,7 @@ pub enum Media {
     /// No cartridge or disc loaded.
     None,
     /// Cartridge (MVS / AES).
-    Cart(Box<Cartridge>),
+    Cart(std::sync::Arc<Cartridge>),
     /// Neo Geo CD / CDZ disc.
     Cd(Box<CdHardware>),
 }
@@ -117,11 +117,11 @@ pub struct Console {
     /// `NEO-PVC` cartridge runtime RAM/registers (used when cart board is `Board::Pvc`).
     pub pvc: PvcState,
     /// Active 68000 System BIOS ROM (`$C00000`).
-    pub bios_rom: Vec<u8>,
+    pub bios_rom: std::sync::Arc<[u8]>,
     /// Built-in SFIX 8×8 font ROM (128 KiB).
-    pub sfix_rom: Vec<u8>,
+    pub sfix_rom: std::sync::Arc<[u8]>,
     /// Built-in SM1 Z80 sound ROM (128 KiB).
-    pub sm1_rom: Vec<u8>,
+    pub sm1_rom: std::sync::Arc<[u8]>,
     /// True when a developer BIOS override (`forge-firmware`) is active.
     pub custom_bios: bool,
     /// True while `$000000..$00007F` maps BIOS vectors (`REG_SWPBIOS` vs `REG_SWPROM`).
@@ -181,8 +181,8 @@ impl Console {
     #[must_use]
     pub fn new() -> Self {
         let settings = Settings::default();
-        let bios_rom =
-            build_mvs_aes_bios(settings.system == SystemMode::Mvs, settings.region as u8);
+        let bios_rom: std::sync::Arc<[u8]> =
+            build_mvs_aes_bios(settings.system == SystemMode::Mvs, settings.region as u8).into();
         Self {
             settings,
             m68k: M68kCpu::new(),
@@ -197,8 +197,8 @@ impl Console {
             memcard: vec![0u8; 0x0800].into_boxed_slice().try_into().expect("2 KiB"),
             pvc: PvcState::new(),
             bios_rom,
-            sfix_rom: build_sfix(),
-            sm1_rom: build_sm1(),
+            sfix_rom: build_sfix().into(),
+            sm1_rom: build_sm1().into(),
             custom_bios: false,
             bios_vectors: true,
             sram_locked: true,
@@ -249,7 +249,7 @@ impl Console {
     /// Load a Neo Geo cartridge from `.zip` or `.neo` bytes and reset the console.
     pub fn load_cartridge(&mut self, bytes: &[u8]) -> Result<(), String> {
         let cart = Cartridge::from_bytes(bytes)?;
-        self.media = Media::Cart(Box::new(cart));
+        self.media = Media::Cart(std::sync::Arc::new(cart));
         if !self.custom_bios {
             self.rebuild_builtin_bios();
         }
@@ -290,9 +290,10 @@ impl Console {
     pub fn rebuild_builtin_bios(&mut self) {
         self.custom_bios = false;
         self.bios_rom = if self.is_cd() {
-            build_cd_bios(self.settings.region as u8)
+            build_cd_bios(self.settings.region as u8).into()
         } else {
             build_mvs_aes_bios(self.settings.system == SystemMode::Mvs, self.settings.region as u8)
+                .into()
         };
     }
 
@@ -305,7 +306,7 @@ impl Console {
                 pair.swap(0, 1);
             }
         }
-        self.bios_rom = bytes;
+        self.bios_rom = bytes.into();
         self.custom_bios = true;
     }
 
@@ -721,6 +722,13 @@ impl Console {
         let code = self.m68k.d[7] as u16;
         match code {
             cd_svc::MESS_OUT => self.execute_mess_out(),
+            cd_svc::READ_CALENDAR => {
+                let cal = self.rtc.bcd_calendar();
+                for (i, &b) in cal.iter().enumerate() {
+                    self.poke_byte_68k(0x0010_FDD2 + i as u32, b);
+                }
+            }
+            cd_svc::CARD_OP => self.execute_card_op(),
             cd_svc::BOOT_IPL => {
                 if let Media::Cd(cd) = &mut self.media {
                     let _ = cd.load_ipl();
@@ -811,19 +819,131 @@ impl Console {
     }
 
     /// Write a 32-bit big-endian longword directly to 68k work RAM / CD PRG RAM.
+    fn poke_byte_68k(&mut self, addr: u32, val: u8) {
+        let dst = addr & 0x00FF_FFFF;
+        match &mut self.media {
+            Media::Cd(cd) if dst < 0x20_0000 => cd.prg_ram[dst as usize] = val,
+            _ if (0x10_0000..0x20_0000).contains(&dst) => {
+                self.work_ram[(dst as usize) & 0xFFFF] = val;
+            }
+            _ => {}
+        }
+    }
+
     fn poke_long_68k(&mut self, addr: u32, val: u32) {
         let a = addr & 0x00FF_FFFF;
         let bytes = val.to_be_bytes();
         for (i, b) in bytes.into_iter().enumerate() {
-            let dst = a.wrapping_add(i as u32);
-            match &mut self.media {
-                Media::Cd(cd) if dst < 0x20_0000 => cd.prg_ram[dst as usize] = b,
-                _ if (0x10_0000..0x20_0000).contains(&dst) => {
-                    self.work_ram[(dst as usize) & 0xFFFF] = b;
+            self.poke_byte_68k(a.wrapping_add(i as u32), b);
+        }
+    }
+
+    /// Execute Neo Geo BIOS `CARD` (`$C00468`) command in `BIOS_CARD_COMMAND`
+    /// (`$10FDC4`), writing status to `BIOS_CARD_ANSWER` (`$10FDC6`).
+    ///
+    /// Source: `wiki.neogeodev.org/index.php/CARD` and boundary watching via
+    /// `ngemu-dev --features firmware compare` on 2020bb and 3countb.
+    fn execute_card_op(&mut self) {
+        const BIOS_CARD_COMMAND: u32 = 0x0010_FDC4;
+        const BIOS_CARD_ANSWER: u32 = 0x0010_FDC6;
+        const BIOS_CARD_START: u32 = 0x0010_FDC8;
+        const BIOS_CARD_SIZE: u32 = 0x0010_FDCC;
+        const BIOS_CARD_FCB: u32 = 0x0010_FDCE;
+        const BIOS_CARD_SUB: u32 = 0x0010_FDD0;
+
+        let cmd = self.peek_byte_68k(BIOS_CARD_COMMAND);
+        let formatted = &self.memcard[0..7] == b"NEO-GEO";
+        let answer: u8 = match cmd {
+            // 0: Format memory card
+            0 => {
+                self.memcard.fill(0);
+                self.memcard[0..7].copy_from_slice(b"NEO-GEO");
+                self.memcard[7] = 0x10; // Format version
+                0x00
+            }
+            // 1..=7 require a formatted card; return $81 (not formatted) otherwise.
+            _ if !formatted => 0x81,
+            // 1: Data search (check if FCB + sub exists in directory at $0040..$01FF)
+            1 => {
+                let fcb = self.peek_word_68k(BIOS_CARD_FCB);
+                let sub = self.peek_byte_68k(BIOS_CARD_SUB);
+                if self.find_memcard_slot(fcb, sub).is_some() { 0x00 } else { 0x82 }
+            }
+            // 2: Load data from card slot into BIOS_CARD_START
+            2 => {
+                let fcb = self.peek_word_68k(BIOS_CARD_FCB);
+                let sub = self.peek_byte_68k(BIOS_CARD_SUB);
+                let dst = self.peek_long_68k(BIOS_CARD_START) & 0x00FF_FFFF;
+                let size = usize::from(self.peek_word_68k(BIOS_CARD_SIZE)).min(64);
+                if let Some(slot) = self.find_memcard_slot(fcb, sub) {
+                    let base = 0x0100 + slot * 64;
+                    for i in 0..size {
+                        let b = self.memcard[base + i];
+                        self.poke_byte_68k(dst.wrapping_add(i as u32), b);
+                    }
+                    0x00
+                } else {
+                    0x82
                 }
-                _ => {}
+            }
+            // 3: Save data from BIOS_CARD_START to card slot
+            3 => {
+                let fcb = self.peek_word_68k(BIOS_CARD_FCB);
+                let sub = self.peek_byte_68k(BIOS_CARD_SUB);
+                let src = self.peek_long_68k(BIOS_CARD_START) & 0x00FF_FFFF;
+                let size = usize::from(self.peek_word_68k(BIOS_CARD_SIZE)).min(64);
+                let slot =
+                    self.find_memcard_slot(fcb, sub).or_else(|| self.find_free_memcard_slot());
+                if let Some(slot) = slot {
+                    let dir = 0x0040 + slot * 4;
+                    let [hi, lo] = fcb.to_be_bytes();
+                    self.memcard[dir] = hi;
+                    self.memcard[dir + 1] = lo;
+                    self.memcard[dir + 2] = sub;
+                    self.memcard[dir + 3] = 1;
+                    let base = 0x0100 + slot * 64;
+                    for i in 0..size {
+                        self.memcard[base + i] = self.peek_byte_68k(src.wrapping_add(i as u32));
+                    }
+                    0x00
+                } else {
+                    0x84 // Full
+                }
+            }
+            // 4: Delete data
+            4 => {
+                let fcb = self.peek_word_68k(BIOS_CARD_FCB);
+                let sub = self.peek_byte_68k(BIOS_CARD_SUB);
+                if let Some(slot) = self.find_memcard_slot(fcb, sub) {
+                    let dir = 0x0040 + slot * 4;
+                    self.memcard[dir..dir + 4].fill(0);
+                    0x00
+                } else {
+                    0x82
+                }
+            }
+            // 5..=7: Title / user name operations
+            5..=7 => 0x00,
+            _ => 0x80,
+        };
+        self.poke_byte_68k(BIOS_CARD_ANSWER, answer);
+    }
+
+    fn find_memcard_slot(&self, fcb: u16, sub: u8) -> Option<usize> {
+        for slot in 0..28usize {
+            let dir = 0x0040 + slot * 4;
+            if self.memcard[dir + 3] != 0
+                && u16::from_be_bytes([self.memcard[dir], self.memcard[dir + 1]]) == fcb
+                && self.memcard[dir + 2] == sub
+            {
+                return Some(slot);
             }
         }
+        None
+    }
+
+    fn find_free_memcard_slot(&self) -> Option<usize> {
+        (0..28usize).find(|&slot| self.memcard[0x0040 + slot * 4 + 3] == 0)
     }
 
     /// Execute the Neo Geo BIOS `MESS_OUT` (`$C004CE`) VRAM command queue from
@@ -1993,5 +2113,66 @@ mod tests {
         assert_eq!(c.lspc.vram_low[0x7144], 0x152A);
         assert_eq!(c.lspc.vram_low[0x7164], 0x152A);
         assert_eq!(c.lspc.vram_low[0x7184], 0x152A);
+    }
+
+    #[test]
+    fn mvs_bios_routines_match_observed_boundary_contract() {
+        let mut c = Console::new();
+        // Run BIOS boot sequence with a minimal valid Neo Geo cartridge header.
+        let mut p1 = vec![0u8; 0x1000];
+        p1[0x100..0x107].copy_from_slice(b"NEO-GEO");
+        p1[0x108..0x10A].copy_from_slice(&0x0099u16.to_be_bytes());
+        // DIP table pointer at $116/$11A/$11E -> $0200 (zeroed 32 bytes).
+        for off in [0x116usize, 0x11A, 0x11E] {
+            p1[off..off + 4].copy_from_slice(&0x0000_0200u32.to_be_bytes());
+        }
+        // Vectors: USER ($122) -> JMP $C00444 (SYSTEM_RETURN) on Init, spin on Demo.
+        // At $0300: TST.B $10FDAE; BNE $0310; JMP $C00444; $0310: MOVE.B #1,$10FE8C; BRA $0310
+        p1[0x122..0x128].copy_from_slice(&[0x4E, 0xF9, 0x00, 0x00, 0x03, 0x00]);
+        // VBlank (Level 1 autovector, vector 25 at $0064) -> $C00438 (SYSTEM_INT1)
+        p1[0x064..0x068].copy_from_slice(&0x00C0_0438u32.to_be_bytes());
+        // $0300: TST.B ($10FDAE).L; BNE.S +6; JMP $C00444; MOVE.W #$2000,SR; BRA.S -2
+        let prog: &[u8] = &[
+            0x4A, 0x39, 0x00, 0x10, 0xFD, 0xAE, 0x66, 0x06, 0x4E, 0xF9, 0x00, 0xC0, 0x04, 0x44,
+            0x46, 0xFC, 0x20, 0x00, 0x60, 0xFE,
+        ];
+        p1[0x300..0x300 + prog.len()].copy_from_slice(prog);
+        let mut neo = vec![0u8; 0x1000 + p1.len()];
+        neo[0..3].copy_from_slice(b"NEO");
+        neo[4..8].copy_from_slice(&(p1.len() as u32).to_le_bytes());
+        neo[0x1000..].copy_from_slice(&p1);
+        c.load_cartridge(&neo).unwrap();
+
+        // Step 4 frames so BIOS RAM/VRAM init completes and enters cartridge USER(2).
+        for _ in 0..4 {
+            c.step_frame([Pad::default(); 2]);
+        }
+        assert_eq!(c.peek_byte_68k(0x0010_FD82), 0x80, "BIOS_MVS_FLAG must be $80 on MVS");
+        assert_eq!(c.peek_byte_68k(0x0010_FCEF), 0xFF, "FIX_CLEAR must set $10FCEF = $FF");
+        assert_eq!(c.lspc.vram_low[0x7000], 0x0020, "FIX_CLEAR col 0 must be $0020");
+        assert_eq!(c.lspc.vram_low[0x7020], 0x00FF, "FIX_CLEAR visible cols must be $00FF");
+        assert_eq!(c.lspc.vram_low[0x74E0], 0x0020, "FIX_CLEAR col 39 must be $0020");
+        assert_eq!(c.lspc.vram_high[0x0400], 0xBE00, "LSP_1st SCB4 must be $BE00");
+
+        let before_cnt = c.peek_byte_68k(0x0010_FE8B);
+        c.poke_byte_68k(0x0010_FE8C, 1);
+        c.step_frame([Pad::default(); 2]);
+        assert_eq!(c.peek_byte_68k(0x0010_FE8C), 0, "SYSTEM_INT1 must clear $10FE8C");
+        assert_eq!(
+            c.peek_byte_68k(0x0010_FE8B),
+            before_cnt.wrapping_add(1),
+            "SYSTEM_INT1 must increment $10FE8B"
+        );
+
+        // CARD command 1 on unformatted card must return $81; format (cmd 0) returns $00.
+        c.poke_byte_68k(0x0010_FDC4, 1);
+        c.execute_card_op();
+        assert_eq!(c.peek_byte_68k(0x0010_FDC6), 0x81);
+        c.poke_byte_68k(0x0010_FDC4, 0);
+        c.execute_card_op();
+        assert_eq!(c.peek_byte_68k(0x0010_FDC6), 0x00);
+        c.poke_byte_68k(0x0010_FDC4, 1);
+        c.execute_card_op();
+        assert_eq!(c.peek_byte_68k(0x0010_FDC6), 0x82);
     }
 }

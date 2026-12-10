@@ -26,18 +26,27 @@ Mapped at `$C00000–$C1FFFF` (128 KiB):
   (Demo/Title, `$10FD80 = $80`, `SR = $2700` until the game unmasks interrupts)
   on `SYSTEM_RETURN` or MVS warm boot (when Backup RAM slot 0 NGH at `$D00124`
   already matches cartridge `$000108`).
-- **Input and coins (`SYSTEM_IO`):** Polls `REG_P1CNT`, `REG_P2CNT`,
-  `REG_STATUS_B`, and MVS `REG_STATUS_A` coins, updating `$10FD95–$10FDAD`
-  (leaving `P1STATUS`/`P2STATUS` at `$10FD94`/`$10FD9A` initialized once at
-  boot and keeping previous-coin scratch at `$10FEF0`, away from `$10FE80`
-  `BIOS_DEVMODE`), BCD-incrementing credits in `$D00034`/`$D00035` with
-  temporary `REG_SRAMUNLOCK`/`REG_SRAMLOCK`, calling `COIN_SOUND` (`$000134`)
-  on coin insertion, and dispatching `PLAYER_START` (`$000128`) on Start press
-  in Title/Demo mode.
-- **Credits (`CREDIT_CHECK`, `CREDIT_DOWN`):** Checks both P1 (`$10FDB0` vs
-  `$D00034`) and P2 (`$10FDB1` vs `$D00035`) on MVS, clearing any player's
-  request byte when insufficient credits remain; `CREDIT_DOWN` performs BCD
-  subtraction (`SBCD`) with SRAM unlock/lock.
+- **Input, auto-repeat, and coins (`SYSTEM_IO`):** Polls `REG_P1CNT`,
+  `REG_P2CNT`, `REG_STATUS_B`, and MVS `REG_STATUS_A` coins, updating
+  `$10FD95–$10FDAD` (leaving `P1STATUS`/`P2STATUS` at `$10FD94`/`$10FD9A`
+  initialized once at boot, driving auto-repeat timers `$10FD99`/`$10FD9F` and
+  repeat pulses `$10FD98`/`$10FD9E`, and keeping previous-coin scratch at
+  `$10FEF0`, away from `$10FE80` `BIOS_DEVMODE`), BCD-incrementing credits in
+  `$D00034`/`$D00035` (mirrored to `$10FE00`/`$10FE01`) with temporary
+  `REG_SRAMUNLOCK`/`REG_SRAMLOCK`, calling `COIN_SOUND` (`$000134`) on coin
+  insertion, and dispatching `PLAYER_START` (`$000128`) on Start press in
+  Title/Demo mode.
+- **Credits (`CREDIT_CHECK`, `CREDIT_DOWN`):** Performs unsigned BCD comparison
+  and subtraction (`SBCD`) against `$D00034`/`$D00035` (shared `$D00034` on
+  Japan/Europe common-chute MVS, separate P1/P2 on USA MVS), clearing any
+  player's request byte when credits are below the requested count and mirroring
+  updated balances to `$10FE00`/`$10FE01`.
+- **Calendar (`READ_CALENDAR`) and memory card (`CARD`, `CARD_ERROR`):** Reads
+  the live deterministic NEC uPD4990A BCD calendar into `$10FDD2–$10FDD8`;
+  executes documented memory card commands (`$10FDC4` = `0..=7`) against the
+  2 KiB card SRAM (returning `$81` when unformatted, `$00` on format/valid
+  operations, `$82` when a record is missing) and mirrors `$10FDC6` into
+  `$10FDC7` on `CARD_ERROR`.
 - **System ROM lookup tables (`crates/ng-bios/src/tables.rs`):** Both the
   MVS/AES and Neo Geo CD built-in BIOS images emit the publicly documented
   `wiki.neogeodev.org` System ROM tables from standard mathematics:
@@ -75,18 +84,39 @@ provides the `$C00522–$C00582` `BIOSF_*` jump table (`BIOSF_UPLOAD`,
 No bytes from SNK's BIOS, SFIX, SM1, or L0 ROMs are used, and none were
 disassembled. Public documentation (`wiki.neogeodev.org`) provides the initial
 entry points and RAM contract. Boundary-only watching (`ngemu-dev --features
-firmware compare`, using `forge-firmware` on developer-owned console dumps) on
-*2020 Super Baseball*, *Metal Slug*, *Art of Fighting*, and *Bang² Busters*
-motivated these specific refinements:
+firmware compare --frames 3600 --script mvs`, using `forge-firmware` on
+developer-owned console dumps across the MVS library) motivated these specific
+refinements:
 
-- `CREDIT_CHECK` (`$C00450`): check P2 (`$10FDB1` vs `$D00035`) in addition to
-  P1 (`$10FDB0` vs `$D00034`).
+- `BIOS_MVS_FLAG` (`$10FD82`): set to `$80` on MVS (copied from `$C00400`) and
+  `$00` on AES rather than `$01`.
+- `SYSTEM_INT1` (`$C00438`): increment the BIOS VBlank frame counter `$10FE8B`
+  and clear the BIOS VBlank wait flag `$10FE8C` (polled by titles such as *Real
+  Bout Fatal Fury 2* and *Nightmare in the Dark*).
 - `SYSTEM_IO` (`$C0044A`): write `P1STATUS`/`P2STATUS` (`$10FD94`/`$10FD9A`)
-  once at boot rather than every poll.
-- `FIX_CLEAR` (`$C004C2`) and `LSP_1st` (`$C004C8`): clear `$10FCEF` and use
-  register-indirect `MOVE.W D1, (A0)` inner loops so VRAM clear finishes well
-  within a single frame.
+  once at boot and drive auto-repeat timers `$10FD99`/`$10FD9F` (16-frame initial
+  delay, 8-frame repeat interval) with repeat pulses in `$10FD98`/`$10FD9E`.
+- `CREDIT_CHECK` (`$C00450`) and `CREDIT_DOWN` (`$C00456`): compare full BCD
+  balances (`credits < requested`) across both P1 and P2, sharing `$D00034` on
+  Japan/Europe common-chute MVS and mirroring active balances to
+  `$10FE00`/`$10FE01` (*2020 Super Baseball*, *Alpha Mission II*, *League
+  Bowling*).
+- `READ_CALENDAR` (`$C0045C`): read live deterministic BCD values from the NEC
+  uPD4990A RTC (and fix uPD4990A serial `CLK` shift ordering so bit 0 is
+  presented before shifting).
+- `CARD` (`$C00468`) and `CARD_ERROR` (`$C0046E`): implement format/search/load/save/delete
+  commands on the 2 KiB memory card SRAM, returning `$81` (`CARD_NOT_FORMATTED`)
+  on unformatted cards and copying `$10FDC6` to `$10FDC7` on `CARD_ERROR`
+  (*2020 Super Baseball*, *3 Count Bout*, *Blazing Star*).
+- `FIX_CLEAR` (`$C004C2`): set `$10FCEF = $FF`, fill overscan columns 0 and 39
+  (`$7000..$701F`, `$74E0..$74FF`) with `$0020` and visible columns 1..38
+  (`$7020..$74DF`) with `$00FF`, and leave `D0 = $00000020` (even, required by
+  *Nightmare in the Dark*), `D1 = $0000FFFF`, `A0 = $003C0002` (*2020 Super
+  Baseball*, *Bakatonosama Mahjong Manyuuki*, *Nightmare in the Dark*).
+- `LSP_1st` (`$C004C8`): initialize `SCB4` (`$8400..$85FF`) to `$BE00`
+  (`X = 380` off-screen right) alongside `SCB2 = $0FFF` and `SCB3 = $0000`
+  (*Alpha Mission II*, *Bakatonosama Mahjong Manyuuki*).
 - `MESS_OUT` (`$C004CE`): executes queued `BIOS_MESS_BUFFER` (`$10FF00` to
   `BIOS_MESS_POINT` `$10FDBE`) command lists (Commands `$00–$0D`, respecting
   `BIOS_MESS_BUSY` `$10FDC2`), verified memory-identical across 845 calls on
-  *Windjammers* against `NeoGeoBios.rom`.
+  *Windjammers*.

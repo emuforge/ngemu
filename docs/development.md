@@ -54,8 +54,9 @@ cargo run --release -p ngemu-dev -- inspect --frames 60 --only 000122 --mem 0001
 ```
 
 Supported flags: `--frames N`, `--system mvs|aes`, `--region jp|us|eu`,
-`--screenshot PATH.ppm`, `--out FILE`, `--headless`, `--seed N`, `--no-video`,
-`--no-audio`, `--state FILE`, `--only HEX`, and `--mem ADDR:LEN`.
+`--script mvs|cd`, `--screenshot PATH.ppm`, `--wav PATH.wav`, `--out FILE`,
+`--headless`, `--seed N`, `--no-video`, `--no-audio`, `--state FILE`,
+`--only HEX`, and `--mem ADDR:LEN`.
 
 ### Boundary-only firmware comparison (`--features firmware`)
 

@@ -406,6 +406,17 @@ impl Asm68k {
         self.long(addr);
     }
 
+    /// `SUBQ.B #q, (abs).L`
+    pub fn subq_b_abs(&mut self, q: u16, addr: u32) {
+        self.word(0x5139 | ((q & 7) << 9));
+        self.long(addr);
+    }
+
+    /// `CMP.B Ds, Dd` (computes `Dd - Ds` and updates flags)
+    pub fn cmp_b_d_d(&mut self, src: u16, dst: u16) {
+        self.word(0xB000 | ((dst & 7) << 9) | (src & 7));
+    }
+
     /// `CMPI.B #imm, Dn`
     pub fn cmpi_b_d(&mut self, imm: u8, dn: u16) {
         self.word(0x0C00 | (dn & 7));

@@ -137,11 +137,13 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
 
     // Populate BIOS system variables ($10FD80..).
     a.move_b_imm_abs(0x00, 0x0010_FD80); // BIOS_SYSTEM_MODE = BIOS owns VBlank during init
-    a.move_b_imm_abs(if is_mvs { 0x01 } else { 0x00 }, 0x0010_FD82); // BIOS_MVS_FLAG
+    a.move_b_imm_abs(if is_mvs { 0x80 } else { 0x00 }, 0x0010_FD82); // BIOS_MVS_FLAG ($80=MVS, $00=AES)
     a.move_b_imm_abs(region.min(2), 0x0010_FD83); // BIOS_COUNTRY_CODE
     a.move_b_imm_abs(0x00, 0x0010_FD81); // BIOS_1P_MODE / misc
     a.move_b_imm_abs(0x01, 0x0010_FD94); // P1STATUS = normal controller (set once at boot)
+    a.move_b_imm_abs(0x08, 0x0010_FD99); // P1TIMER = initial auto-repeat timer
     a.move_b_imm_abs(0x01, 0x0010_FD9A); // P2STATUS = normal controller (set once at boot)
+    a.move_b_imm_abs(0x08, 0x0010_FD9F); // P2TIMER = initial auto-repeat timer
 
     // Switch to cartridge vectors ($3A0013) and cartridge FIX/M1 ($3A001B).
     a.move_b_imm_abs(0x00, 0x003A_001B); // REG_CRTFIX (cart S-ROM + M1 ROM)
@@ -253,13 +255,17 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
 
     // -------------------------------------------------------------------------
     // SYSTEM_INT1 ($C00438): VBlank interrupt service routine.
-    // Kick the watchdog during Demo/Game (BIOS_USER_REQUEST != 0), but NOT
-    // during USER(0) Init where 1995-2000 MVS titles deliberately omit kicks
-    // to verify real MVS hardware watchdog resets.
+    // Updates the BIOS VBlank counter ($10FE8B) and clears the BIOS VBlank wait
+    // flag ($10FE8C, polled by titles such as Real Bout Fatal Fury 2 and
+    // Nightmare in the Dark). Kicks the watchdog during Demo/Game
+    // (BIOS_USER_REQUEST != 0), but NOT during USER(0) Init where 1995-2000 MVS
+    // titles deliberately omit kicks to verify real MVS hardware watchdog resets.
     // -------------------------------------------------------------------------
     a.label("sys_int1");
     a.push_all();
     a.move_w_imm_abs(0x0004, 0x003C_000C); // Acknowledge VBlank IRQ
+    a.addq_b_abs(1, 0x0010_FE8B); // BIOS VBlank frame counter
+    a.clr_b_abs(0x0010_FE8C); // Clear BIOS VBlank wait flag
     a.tst_b_abs(0x0010_FDAE); // BIOS_USER_REQUEST
     a.beq("sys_int1_no_kick");
     a.move_b_imm_abs(0x00, 0x0030_0001); // Kick watchdog
@@ -281,7 +287,7 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.label("sys_io");
     a.push_regs(0xE0C0); // Save D0-D2, A0-A1
 
-    // --- Player 1 ($300000 -> $10FD95..$10FD98) ---
+    // --- Player 1 ($300000 -> $10FD95..$10FD99) ---
     a.move_b_abs_d(0x0030_0000, 0); // REG_P1CNT (active-low)
     a.not_b_d(0); // Invert to active-high
     a.move_b_abs_d(0x0010_FD96, 1); // Old P1CURRENT
@@ -291,9 +297,22 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.not_b_d(2);
     a.and_b_d_d(0, 2); // Rising edges = new & ~old
     a.move_b_d_abs(2, 0x0010_FD97); // Store P1CHANGE
-    a.move_b_d_abs(2, 0x0010_FD98); // Store P1REPEAT (edge pulse)
+    a.cmp_b_d_d(1, 0);
+    a.beq("sys_io_p1_same");
+    a.move_b_d_abs(2, 0x0010_FD98); // P1REPEAT = rising edges on state change
+    a.move_b_imm_abs(0x10, 0x0010_FD99); // Initial repeat delay (16 frames)
+    a.bra("sys_io_p2");
+    a.label("sys_io_p1_same");
+    a.subq_b_abs(1, 0x0010_FD99);
+    a.beq("sys_io_p1_fire");
+    a.clr_b_abs(0x0010_FD98);
+    a.bra("sys_io_p2");
+    a.label("sys_io_p1_fire");
+    a.move_b_d_abs(0, 0x0010_FD98); // Repeat held inputs
+    a.move_b_imm_abs(0x08, 0x0010_FD99); // Repeat interval (8 frames)
 
-    // --- Player 2 ($340000 -> $10FD9B..$10FD9E) ---
+    // --- Player 2 ($340000 -> $10FD9B..$10FD9F) ---
+    a.label("sys_io_p2");
     a.move_b_abs_d(0x0034_0000, 0); // REG_P2CNT (active-low)
     a.not_b_d(0);
     a.move_b_abs_d(0x0010_FD9C, 1); // Old P2CURRENT
@@ -303,9 +322,22 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.not_b_d(2);
     a.and_b_d_d(0, 2);
     a.move_b_d_abs(2, 0x0010_FD9D); // Store P2CHANGE
-    a.move_b_d_abs(2, 0x0010_FD9E); // Store P2REPEAT
+    a.cmp_b_d_d(1, 0);
+    a.beq("sys_io_p2_same");
+    a.move_b_d_abs(2, 0x0010_FD9E); // P2REPEAT = rising edges on state change
+    a.move_b_imm_abs(0x10, 0x0010_FD9F); // Initial repeat delay (16 frames)
+    a.bra("sys_io_status_b");
+    a.label("sys_io_p2_same");
+    a.subq_b_abs(1, 0x0010_FD9F);
+    a.beq("sys_io_p2_fire");
+    a.clr_b_abs(0x0010_FD9E);
+    a.bra("sys_io_status_b");
+    a.label("sys_io_p2_fire");
+    a.move_b_d_abs(0, 0x0010_FD9E);
+    a.move_b_imm_abs(0x08, 0x0010_FD9F);
 
     // --- Start / Select ($380000 bits 3..0, active-low -> $10FDAC/$10FDAD) ---
+    a.label("sys_io_status_b");
     a.move_b_abs_d(0x0038_0000, 0); // REG_STATUS_B
     a.not_b_d(0);
     a.andi_b_d(0x0F, 0);
@@ -332,7 +364,8 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.beq("sys_io_check_start");
 
     // Coin 1 or Coin 2 inserted: temporarily unlock MVS SRAM, BCD-increment credits
-    // in $D00034/$D00035 (capped at 99), re-lock SRAM, and call cartridge COIN_SOUND ($000134).
+    // in $D00034/$D00035 (capped at 99), mirror to $10FE00/$10FE01, re-lock SRAM,
+    // and call cartridge COIN_SOUND ($000134).
     a.btst_imm_d(0, 2);
     a.beq("sys_io_coin2");
     a.move_b_abs_d(0x00D0_0034, 0);
@@ -343,6 +376,7 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.abcd_d_d(1, 0);
     a.move_b_imm_abs(0x00, 0x003A_001D); // REG_SRAMUNLOCK
     a.move_b_d_abs(0, 0x00D0_0034);
+    a.move_b_d_abs(0, 0x0010_FE00);
     a.move_b_imm_abs(0x00, 0x003A_000D); // REG_SRAMLOCK
     a.label("sys_io_coin1_snd");
     a.jsr_abs(0x0000_0134); // COIN_SOUND
@@ -357,6 +391,7 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.abcd_d_d(1, 0);
     a.move_b_imm_abs(0x00, 0x003A_001D); // REG_SRAMUNLOCK
     a.move_b_d_abs(0, 0x00D0_0035);
+    a.move_b_d_abs(0, 0x0010_FE01);
     a.move_b_imm_abs(0x00, 0x003A_000D); // REG_SRAMLOCK
     a.label("sys_io_coin2_snd");
     a.jsr_abs(0x0000_0134);
@@ -386,11 +421,11 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.rts();
 
     // -------------------------------------------------------------------------
-    // CREDIT_CHECK ($C00450): Check if players 1 & 2 have enough credits.
-    // Verified via forge-firmware boundary watching on 2020bb, mslug, and aof:
-    // on MVS, both BIOS_CREDIT_DEC1 ($10FDB0) and BIOS_CREDIT_DEC2 ($10FDB1)
-    // must be cleared when the player has insufficient credits in $D00034/$D00035.
-    // On AES (or free play), leave BIOS_CREDIT_DEC1..4 unchanged.
+    // CREDIT_CHECK ($C00450): Check if players 1 & 2 have enough BCD credits.
+    // Verified via forge-firmware boundary watching on 2020bb, mslug, aof, and
+    // alpham2: on MVS, compare requested credits ($10FDB0/$10FDB1) against
+    // available BCD credits ($D00034 for P1; $D00035 for P2 on USA or shared
+    // $D00034 on Japan/Europe common-chute MVS) and clear insufficient requests.
     // -------------------------------------------------------------------------
     a.label("credit_check");
     a.tst_b_abs(0x0010_FD82);
@@ -401,17 +436,23 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.move_b_abs_d(0x0010_FDB0, 1);
     a.tst_b_d(1);
     a.beq("cc_p2");
-    a.tst_b_d(0);
-    a.bne("cc_p2");
+    a.cmp_b_d_d(1, 0); // D0 - D1; C=1 if D0 < D1
+    a.bcc_cc("cc_p2");
     a.clr_b_abs(0x0010_FDB0);
-    // P2: $D00035 vs $10FDB1
+    // P2: USA uses $D00035, Japan/Europe share $D00034
     a.label("cc_p2");
+    a.cmpi_b_abs(0x01, 0x0010_FD83);
+    a.beq("cc_p2_usa");
+    a.move_b_abs_d(0x00D0_0034, 0);
+    a.bra("cc_p2_cmp");
+    a.label("cc_p2_usa");
     a.move_b_abs_d(0x00D0_0035, 0);
+    a.label("cc_p2_cmp");
     a.move_b_abs_d(0x0010_FDB1, 1);
     a.tst_b_d(1);
     a.beq("cc_done");
-    a.tst_b_d(0);
-    a.bne("cc_done");
+    a.cmp_b_d_d(1, 0);
+    a.bcc_cc("cc_done");
     a.clr_b_abs(0x0010_FDB1);
     a.label("cc_done");
     a.pop_regs(0x0003);
@@ -420,7 +461,8 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
 
     // -------------------------------------------------------------------------
     // CREDIT_DOWN ($C00456): BCD-deduct BIOS_CREDIT_DEC1 ($10FDB0) and
-    // BIOS_CREDIT_DEC2 ($10FDB1) from MVS credits ($D00034/$D00035).
+    // BIOS_CREDIT_DEC2 ($10FDB1) from MVS credits ($D00034/$D00035) and mirror
+    // to $10FE00/$10FE01.
     // -------------------------------------------------------------------------
     a.label("credit_down");
     a.tst_b_abs(0x0010_FD82);
@@ -438,11 +480,24 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.moveq(0, 0); // Floor at 0 if underflow
     a.label("cd_p1_store");
     a.move_b_d_abs(0, 0x00D0_0034);
-    // P2
+    a.move_b_d_abs(0, 0x0010_FE00);
+    // P2: USA uses $D00035, Japan/Europe share $D00034
     a.label("cd_p2");
     a.move_b_abs_d(0x0010_FDB1, 1);
     a.tst_b_d(1);
     a.beq("cd_done");
+    a.cmpi_b_abs(0x01, 0x0010_FD83);
+    a.beq("cd_p2_usa");
+    a.move_b_abs_d(0x00D0_0034, 0);
+    a.andi_ccr(0x00);
+    a.sbcd_d_d(1, 0);
+    a.bcc_cc("cd_p2_shared_store");
+    a.moveq(0, 0);
+    a.label("cd_p2_shared_store");
+    a.move_b_d_abs(0, 0x00D0_0034);
+    a.move_b_d_abs(0, 0x0010_FE00);
+    a.bra("cd_done");
+    a.label("cd_p2_usa");
     a.move_b_abs_d(0x00D0_0035, 0);
     a.andi_ccr(0x00);
     a.sbcd_d_d(1, 0);
@@ -450,6 +505,7 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.moveq(0, 0);
     a.label("cd_p2_store");
     a.move_b_d_abs(0, 0x00D0_0035);
+    a.move_b_d_abs(0, 0x0010_FE01);
     a.label("cd_done");
     a.move_b_imm_abs(0x00, 0x003A_000D); // REG_SRAMLOCK
     a.pop_regs(0x0003);
@@ -458,25 +514,34 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
 
     // -------------------------------------------------------------------------
     // READ_CALENDAR ($C0045C) / SETUP_CALENDAR ($C00462)
-    // Writes deterministic default BCD date/time into $10FDD2..$10FDD9.
+    // Reads live deterministic BCD date/time from the NEC uPD4990A RTC into
+    // $10FDD2..$10FDD8.
     // -------------------------------------------------------------------------
     a.label("read_calendar");
-    a.move_b_imm_abs(0x95, 0x0010_FDD2); // Year 1995 (BCD)
-    a.move_b_imm_abs(0x01, 0x0010_FDD3); // Month 01
-    a.move_b_imm_abs(0x01, 0x0010_FDD4); // Day 01
-    a.move_b_imm_abs(0x00, 0x0010_FDD5); // Weekday
-    a.move_b_imm_abs(0x12, 0x0010_FDD6); // Hour 12
-    a.move_b_imm_abs(0x00, 0x0010_FDD7); // Minute 00
-    a.move_b_imm_abs(0x00, 0x0010_FDD8); // Second 00
+    a.push_regs(0x0100); // Save D7
+    a.move_w_imm_d(cd_svc::READ_CALENDAR, 7);
+    a.trap(15);
+    a.pop_regs(0x0080); // Restore D7
     a.label("setup_calendar");
     a.rts();
 
     // -------------------------------------------------------------------------
-    // CARD ($C00468) / CARD_ERROR ($C0046E): report no card / OK cleanly.
+    // CARD ($C00468) / CARD_ERROR ($C0046E)
+    // Executes documented memory card commands ($10FDC4 -> $10FDC6) on the
+    // 2 KiB memory card SRAM; CARD_ERROR mirrors $10FDC6 into $10FDC7.
     // -------------------------------------------------------------------------
     a.label("card_op");
-    a.move_b_imm_abs(0x80, 0x0010_FDC6); // BIOS_CARD_ANSWER = $80 (not inserted)
+    a.push_regs(0x0100); // Save D7
+    a.move_w_imm_d(cd_svc::CARD_OP, 7);
+    a.trap(15);
+    a.pop_regs(0x0080); // Restore D7
+    a.rts();
+
     a.label("card_error");
+    a.push_regs(0x8000); // Save D0
+    a.move_b_abs_d(0x0010_FDC6, 0);
+    a.move_b_d_abs(0, 0x0010_FDC7);
+    a.pop_regs(0x0001); // Restore D0
     a.rts();
 
     // -------------------------------------------------------------------------
@@ -488,52 +553,70 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.rts();
 
     // -------------------------------------------------------------------------
-    // FIX_CLEAR ($C004C2): Fill VRAM fix map ($7000..$74FF) with blank tile $00FF.
-    // Uses `MOVE.W D1, (A0)` in the inner loop to stay well within a fraction
-    // of a frame (matching real hardware timing).
+    // FIX_CLEAR ($C004C2): Fill VRAM fix map ($7000..$74FF) per
+    // wiki.neogeodev.org/index.php/FIX_CLEAR and forge-firmware boundary
+    // watching on 2020bb, bakatono, and nitd:
+    //   - $10FCEF = $FF
+    //   - Column 0 ($7000..$701F) and Column 39 ($74E0..$74FF): $0020
+    //   - Visible Columns 1..38 ($7020..$74DF): $00FF
+    // Leaves D0=$00000020 (even; required by Nightmare in the Dark),
+    // D1=$0000FFFF, and A0=$003C0002.
     // -------------------------------------------------------------------------
     a.label("fix_clear");
-    a.push_regs(0xC080); // Save D0, D1, A0
-    a.clr_b_abs(0x0010_FCEF);
+    a.move_b_imm_abs(0xFF, 0x0010_FCEF);
     a.lea_abs(0x003C_0002, 0); // A0 = REG_VRAMRW
     a.move_w_imm_abs(0x7000, 0x003C_0000); // REG_VRAMADDR = $7000
     a.move_w_imm_abs(0x0001, 0x003C_0004); // REG_VRAMMOD = 1
-    a.move_w_imm_d(0x00FF, 1); // Blank tile
-    a.move_w_imm_d(1279, 0); // 40 * 32 - 1
-    a.label("fix_clear_loop");
-    a.move_w_d_ind(1, 0);
-    a.dbra(0, "fix_clear_loop");
-    a.pop_regs(0x0103); // Restore D0, D1, A0
+    // Column 0 (32 tiles): $0020
+    a.move_l_imm_d(0x0000_0020, 0);
+    a.move_w_imm_d(31, 1);
+    a.label("fix_clear_col0");
+    a.move_w_d_ind(0, 0);
+    a.dbra(1, "fix_clear_col0");
+    // Columns 1..38 (1216 tiles): $00FF
+    a.move_l_imm_d(0x0000_00FF, 0);
+    a.move_w_imm_d(1215, 1);
+    a.label("fix_clear_mid");
+    a.move_w_d_ind(0, 0);
+    a.dbra(1, "fix_clear_mid");
+    // Column 39 (32 tiles): $0020
+    a.move_l_imm_d(0x0000_0020, 0);
+    a.move_w_imm_d(31, 1);
+    a.label("fix_clear_col39");
+    a.move_w_d_ind(0, 0);
+    a.dbra(1, "fix_clear_col39");
     a.rts();
 
     // -------------------------------------------------------------------------
-    // LSP_1st ($C004C8): Clear SCB2 ($8000..$81FF), SCB3 ($8200..$83FF),
-    // and SCB4 ($8400..$85FF) so no stray sprites are active.
+    // LSP_1st ($C004C8): Clear SCB2 ($8000..$81FF = $0FFF), SCB3 ($8200..$83FF
+    // = $0000), and SCB4 ($8400..$85FF = $BE00, X=380 off-screen right), per
+    // wiki.neogeodev.org/index.php/LSP_1st and forge-firmware boundary watching
+    // on alpham2 and bakatono.
     // -------------------------------------------------------------------------
     a.label("lsp_1st");
-    a.push_regs(0xC080); // Save D0, D1, A0
     a.lea_abs(0x003C_0002, 0); // A0 = REG_VRAMRW
     a.move_w_imm_abs(0x8000, 0x003C_0000); // SCB2
     a.move_w_imm_abs(0x0001, 0x003C_0004); // mod = 1
-    a.move_w_imm_d(0x0FFF, 1); // Full scale
-    a.move_w_imm_d(0x01FF, 0);
+    a.move_l_imm_d(0x0000_0FFF, 0); // Full scale
+    a.move_w_imm_d(0x01FF, 1);
     a.label("lsp_scb2");
-    a.move_w_d_ind(1, 0);
-    a.dbra(0, "lsp_scb2");
+    a.move_w_d_ind(0, 0);
+    a.dbra(1, "lsp_scb2");
 
     a.move_w_imm_abs(0x8200, 0x003C_0000); // SCB3
-    a.moveq(0, 1); // Height = 0 (disabled)
-    a.move_w_imm_d(0x01FF, 0);
+    a.moveq(0, 0); // Height = 0 (disabled)
+    a.move_w_imm_d(0x01FF, 1);
     a.label("lsp_scb3");
-    a.move_w_d_ind(1, 0);
-    a.dbra(0, "lsp_scb3");
+    a.move_w_d_ind(0, 0);
+    a.dbra(1, "lsp_scb3");
 
     a.move_w_imm_abs(0x8400, 0x003C_0000); // SCB4
-    a.move_w_imm_d(0x01FF, 0);
+    a.move_l_imm_d(0x0000_BE00, 0); // X = 380 (off-screen right)
+    a.move_w_imm_d(0x01FF, 1);
     a.label("lsp_scb4");
-    a.move_w_d_ind(1, 0);
-    a.dbra(0, "lsp_scb4");
-    a.pop_regs(0x0103); // Restore D0, D1, A0
+    a.move_w_d_ind(0, 0);
+    a.dbra(1, "lsp_scb4");
+    a.move_l_imm_d(0x0000_00FF, 0);
     a.rts();
 
     // -------------------------------------------------------------------------

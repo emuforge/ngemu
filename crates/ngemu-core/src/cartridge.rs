@@ -367,11 +367,27 @@ fn normalize_p_part(part: &mut [u8], is_first_p: bool) {
 
 /// Detect byte-swapped (little-endian) P-ROMs using the `"NEO-GEO"` 7-byte header
 /// at `$000100` (byte 7 is the version byte, `$00`/`$01`/...) and convert to
-/// big-endian 68000 byte order if needed.
+/// big-endian 68000 byte order if needed. Also normalizes 4 MiB banked `P2` ROMs
+/// whose two 2 MiB halves are swapped on the PCB (inverted `A21`, evidenced by
+/// bank-ID words `[2, 3, 0, 1]` at `$0FFFF0` of each 1 MiB bank, e.g. `PROG42G-COM`).
 fn normalize_p_rom(p_rom: &mut [u8]) {
     if p_rom.len() >= 0x108 && is_neogeo_magic_swapped(&p_rom[0x100..0x108]) {
         for pair in p_rom.as_chunks_mut::<2>().0 {
             pair.swap(0, 1);
+        }
+    }
+    if p_rom.len() == 0x50_0000 {
+        let swapped_at = |stamp: usize| -> bool {
+            let bank_id = |b: usize| -> u16 {
+                let off = 0x10_0000 + b * 0x10_0000 + stamp;
+                u16::from_be_bytes([p_rom[off], p_rom[off + 1]])
+            };
+            [bank_id(0), bank_id(1), bank_id(2), bank_id(3)] == [2, 3, 0, 1]
+        };
+        if swapped_at(0x0F_FFF0) || swapped_at(0x0F_FFE0) {
+            let p2 = &mut p_rom[0x10_0000..0x50_0000];
+            let (lo, hi) = p2.split_at_mut(0x20_0000);
+            lo.swap_with_slice(hi);
         }
     }
 }
@@ -691,5 +707,22 @@ mod tests {
         assert_eq!(cart.p_rom.len(), 0x200);
         assert_eq!(cart.s_rom.len(), 0x100);
         assert_eq!(cart.c_tiles.len(), 32);
+    }
+
+    #[test]
+    fn normalize_p_rom_swaps_4mib_p2_halves_when_bank_ids_are_inverted() {
+        for stamp in [0x0F_FFF0usize, 0x0F_FFE0usize] {
+            let mut p = vec![0u8; 0x50_0000];
+            p[0x100..0x107].copy_from_slice(b"NEO-GEO");
+            for (b, id) in [2u16, 3, 0, 1].into_iter().enumerate() {
+                let off = 0x10_0000 + b * 0x10_0000 + stamp;
+                p[off..off + 2].copy_from_slice(&id.to_be_bytes());
+            }
+            normalize_p_rom(&mut p);
+            for (b, expected) in [0u16, 1, 2, 3].into_iter().enumerate() {
+                let off = 0x10_0000 + b * 0x10_0000 + stamp;
+                assert_eq!(u16::from_be_bytes([p[off], p[off + 1]]), expected);
+            }
+        }
     }
 }

@@ -11,7 +11,10 @@ use std::time::Instant;
 
 use forge_disc::Disc;
 use forge_state::{StateIo, Stateful};
-use ngemu_core::{Console, Media, Pad, Region, SCREEN_HEIGHT, SCREEN_WIDTH, Settings, SystemMode};
+use ngemu_core::{
+    AUDIO_SAMPLE_RATE, Console, Media, Pad, Region, SCREEN_HEIGHT, SCREEN_WIDTH, Settings,
+    SystemMode,
+};
 
 enum DevErr {
     Refused(String),
@@ -65,20 +68,27 @@ fn print_usage() {
     println!(
         "Usage: ngemu-dev <command> [options] <rom-or-disc>\n\
          Commands:\n\
-         \x20 run [--frames N] [--headless|--no-video] [--seed N] [--system mvs|aes] [--region jp|us|eu] [--screenshot PATH.ppm] [--state PATH] [--firmware PATH] <game>\n\
+         \x20 run [--frames N] [--headless|--no-video] [--seed N] [--script mvs|cd] [--system mvs|aes] [--region jp|us|eu] [--screenshot PATH.ppm] [--wav PATH.wav] [--state PATH] [--firmware PATH] <game>\n\
          \x20 verify [--frames N] [--seed N] [--out FILE] <game>\n\
          \x20 core [--frames N] [--seed N] [--headless] --out FILE <game>\n\
          \x20 reload [--frames N] [--seed N] <game>\n\
-         \x20 calls [--frames N] [--system mvs|aes] [--region jp|us|eu] [--firmware PATH] <game>\n\
+         \x20 calls [--frames N] [--script mvs|cd] [--system mvs|aes] [--region jp|us|eu] [--firmware PATH] <game>\n\
          \x20 inspect [--frames N] [--mem ADDR:LEN] [--state PATH] <game>\n\
-         \x20 compare --firmware PATH [--frames N] [--detail N] [--only HEX] <game>  (requires --features firmware)"
+         \x20 compare --firmware PATH [--frames N] [--script mvs|cd] [--seed N] [--detail N] [--only HEX] <game>  (requires --features firmware)"
     );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InputScript {
+    Mvs,
+    Cd,
 }
 
 struct CommonOpts {
     frames: usize,
     settings: Settings,
     screenshot: Option<String>,
+    wav: Option<String>,
     render_video: bool,
     render_audio: bool,
     firmware: Option<String>,
@@ -89,6 +99,7 @@ struct CommonOpts {
     state: Option<String>,
     out: Option<String>,
     seed: Option<u64>,
+    script: Option<InputScript>,
 }
 
 fn parse_opts(args: &[String]) -> Result<CommonOpts, DevErr> {
@@ -96,6 +107,7 @@ fn parse_opts(args: &[String]) -> Result<CommonOpts, DevErr> {
         frames: 300,
         settings: Settings::default(),
         screenshot: None,
+        wav: None,
         render_video: true,
         render_audio: true,
         firmware: None,
@@ -106,6 +118,7 @@ fn parse_opts(args: &[String]) -> Result<CommonOpts, DevErr> {
         state: None,
         out: None,
         seed: None,
+        script: None,
     };
     let mut i = 0;
     while i < args.len() {
@@ -138,6 +151,18 @@ fn parse_opts(args: &[String]) -> Result<CommonOpts, DevErr> {
             "--screenshot" => {
                 i += 1;
                 opts.screenshot = Some(args.get(i).ok_or("--screenshot requires a path")?.clone());
+            }
+            "--wav" => {
+                i += 1;
+                opts.wav = Some(args.get(i).ok_or("--wav requires a path")?.clone());
+            }
+            "--script" => {
+                i += 1;
+                opts.script = Some(match args.get(i).map(String::as_str) {
+                    Some("mvs") => InputScript::Mvs,
+                    Some("cd") => InputScript::Cd,
+                    _ => return Err("--script must be mvs or cd".into()),
+                });
             }
             "--no-video" | "--headless" => {
                 opts.render_video = false;
@@ -306,11 +331,108 @@ fn state_hash(console: &mut Console) -> u64 {
 }
 
 /// Deterministic input generator for a frame:
-/// - Without `--seed`: taps COIN at frame 120 and START at frame 180.
+/// - With `--script mvs`: inserts coins (Select/Coin), presses Start repeatedly
+///   across both fast-boot and real-BIOS eye-catcher timings, confirms menus with
+///   A/B/C, then drives directional + A/B/C/D gameplay inputs.
+/// - With `--script cd`: presses Start repeatedly through CD boot/title screens,
+///   then drives A/B/C/D and directional gameplay inputs.
+/// - Without `--script` and without `--seed`: taps COIN at frame 120 and START at frame 180.
 /// - With `--seed S`: enters gameplay (COIN/START/A taps) then holds reproducible
 ///   pseudo-random directions and action buttons so benchmarks exercise active play.
-fn pad_for_frame(frame: usize, seed: Option<u64>) -> [Pad; 2] {
+fn pad_for_frame(frame: usize, seed: Option<u64>, script: Option<InputScript>) -> [Pad; 2] {
     let mut p1 = Pad::default();
+    if let Some(kind) = script {
+        let hold = |start: usize| (start..start + 4).contains(&frame);
+        match kind {
+            InputScript::Mvs => {
+                // Insert coins across both built-in fast boot and real MVS eye-catcher window.
+                if [120, 360, 540, 720, 1080].into_iter().any(hold) {
+                    p1.0 |= Pad::COIN;
+                } else if [180, 420, 600, 660, 780, 900, 1020, 1140, 1500, 2100, 2700]
+                    .into_iter()
+                    .any(hold)
+                {
+                    p1.0 |= Pad::START;
+                } else if (210..1440).contains(&frame) && (frame - 210) % 48 < 4 {
+                    match ((frame - 210) / 48) % 3 {
+                        0 => p1.0 |= Pad::A,
+                        1 => p1.0 |= Pad::B,
+                        _ => p1.0 |= Pad::C,
+                    }
+                } else if frame >= 960 {
+                    let s = seed.unwrap_or(0x4E47_454D_5501);
+                    let mut x = s ^ ((frame as u64 / 12).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                    x ^= x >> 30;
+                    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    x ^= x >> 27;
+                    match x & 3 {
+                        1 => p1.0 |= Pad::LEFT,
+                        2 => p1.0 |= Pad::RIGHT,
+                        _ => {}
+                    }
+                    match (x >> 2) & 3 {
+                        1 => p1.0 |= Pad::UP,
+                        2 => p1.0 |= Pad::DOWN,
+                        _ => {}
+                    }
+                    if (x >> 4) & 3 == 1 {
+                        p1.0 |= Pad::A;
+                    }
+                    if (x >> 6) & 3 == 1 {
+                        p1.0 |= Pad::B;
+                    }
+                    if (x >> 8) & 3 == 1 {
+                        p1.0 |= Pad::C;
+                    }
+                    if (x >> 10) & 7 == 1 {
+                        p1.0 |= Pad::D;
+                    }
+                }
+            }
+            InputScript::Cd => {
+                if ((180..1440).contains(&frame) && (frame - 180) % 60 < 4)
+                    || [1680, 2040, 2400, 2760].into_iter().any(hold)
+                {
+                    p1.0 |= Pad::START;
+                } else if (204..1440).contains(&frame) && (frame - 204) % 60 < 4 {
+                    match ((frame - 204) / 60) % 3 {
+                        0 => p1.0 |= Pad::A,
+                        1 => p1.0 |= Pad::B,
+                        _ => p1.0 |= Pad::C,
+                    }
+                } else if frame >= 960 {
+                    let s = seed.unwrap_or(0x4E47_4344_5502);
+                    let mut x = s ^ ((frame as u64 / 12).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                    x ^= x >> 30;
+                    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    x ^= x >> 27;
+                    match x & 3 {
+                        1 => p1.0 |= Pad::LEFT,
+                        2 => p1.0 |= Pad::RIGHT,
+                        _ => {}
+                    }
+                    match (x >> 2) & 3 {
+                        1 => p1.0 |= Pad::UP,
+                        2 => p1.0 |= Pad::DOWN,
+                        _ => {}
+                    }
+                    if (x >> 4) & 3 == 1 {
+                        p1.0 |= Pad::A;
+                    }
+                    if (x >> 6) & 3 == 1 {
+                        p1.0 |= Pad::B;
+                    }
+                    if (x >> 8) & 3 == 1 {
+                        p1.0 |= Pad::C;
+                    }
+                    if (x >> 10) & 7 == 1 {
+                        p1.0 |= Pad::D;
+                    }
+                }
+            }
+        }
+        return [p1, Pad::default()];
+    }
     if let Some(s) = seed {
         match frame {
             60 | 120 => p1.0 |= Pad::COIN,
@@ -362,13 +484,56 @@ fn write_ppm(path: &str, rgba: &[u8]) -> Result<(), String> {
     fs::write(path, out).map_err(|e| format!("failed to write {path}: {e}"))
 }
 
+fn write_wav(path: &str, samples: &[i16], sample_rate: u32) -> Result<(), String> {
+    let data_bytes = (samples.len() * 2) as u32;
+    let riff_size = 36u32.saturating_add(data_bytes);
+    let byte_rate = sample_rate * 4;
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&2u16.to_le_bytes()); // stereo
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&4u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for &s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    fs::write(path, out).map_err(|e| format!("failed to write {path}: {e}"))
+}
+
 fn cmd_run(args: &[String]) -> Result<(), DevErr> {
     let opts = parse_opts(args)?;
     let mut console = load_console(&opts)?;
+    let mut wav_buf: Vec<i16> =
+        if opts.wav.is_some() { Vec::with_capacity(opts.frames * 1500) } else { Vec::new() };
+    let mut audio_peak: i32 = 0;
+    let mut audio_sq_sum: f64 = 0.0;
+    let mut audio_count: u64 = 0;
+    let mut audio_stream_hash: u64 = 0xCBF2_9CE4_8422_2325;
     let t0 = Instant::now();
     for f in 0..opts.frames {
-        let pads = pad_for_frame(f, opts.seed);
+        let pads = pad_for_frame(f, opts.seed, opts.script);
         console.step_frame_opts(pads, opts.render_video, opts.render_audio);
+        if opts.render_audio {
+            let samples = console.audio_samples();
+            if opts.wav.is_some() {
+                wav_buf.extend_from_slice(samples);
+            }
+            for &s in samples {
+                let v = i32::from(s);
+                audio_peak = audio_peak.max(v.abs());
+                audio_sq_sum += f64::from(v) * f64::from(v);
+                audio_stream_hash = fnv1a_update(audio_stream_hash, &s.to_le_bytes());
+            }
+            audio_count += samples.len() as u64;
+        }
     }
     let total_us = t0.elapsed().as_micros();
     let per_frame_us = total_us as f64 / opts.frames.max(1) as f64;
@@ -377,12 +542,16 @@ fn cmd_run(args: &[String]) -> Result<(), DevErr> {
         fb.as_chunks::<4>().0.iter().filter(|p| p[0] > 4 || p[1] > 4 || p[2] > 4).count();
     let fb_hash = fnv1a(fb);
     let ram = ram_hash(&console);
+    let audio_rms = if audio_count > 0 { (audio_sq_sum / audio_count as f64).sqrt() } else { 0.0 };
 
     if let Some(shot) = &opts.screenshot {
         write_ppm(shot, fb)?;
     }
+    if let Some(wav_path) = &opts.wav {
+        write_wav(wav_path, &wav_buf, AUDIO_SAMPLE_RATE)?;
+    }
     println!(
-        "title={} frames={} pc={:#08X} sr={:#06X} non_black={}/{} fb={:016x} ram={:016x} us={}",
+        "title={} frames={} pc={:#08X} sr={:#06X} non_black={}/{} fb={:016x} ram={:016x} snd={:016x} peak={} rms={:.1} us={}",
         console.title_id(),
         opts.frames,
         console.m68k.pc,
@@ -391,10 +560,15 @@ fn cmd_run(args: &[String]) -> Result<(), DevErr> {
         SCREEN_WIDTH * SCREEN_HEIGHT,
         fb_hash,
         ram,
+        audio_stream_hash,
+        audio_peak,
+        audio_rms,
         total_us
     );
     // Final JSON line for forge/tools/builds.py (`times` and `sweep`).
-    println!("{{\"us\":{per_frame_us:.2},\"ram\":\"{ram:016x}\",\"fb\":\"{fb_hash:016x}\"}}");
+    println!(
+        "{{\"us\":{per_frame_us:.2},\"ram\":\"{ram:016x}\",\"fb\":\"{fb_hash:016x}\",\"snd\":\"{audio_stream_hash:016x}\",\"peak\":{audio_peak},\"rms\":{audio_rms:.1}}}"
+    );
     Ok(())
 }
 
@@ -403,8 +577,13 @@ fn cmd_calls(args: &[String]) -> Result<(), DevErr> {
     let mut console = load_console(&opts)?;
     let mut counts: BTreeMap<(u32, u32), usize> = BTreeMap::new();
 
-    for _ in 0..opts.frames {
-        let end = console.begin_frame([Pad::default(); 2]);
+    for f in 0..opts.frames {
+        let pads = if opts.script.is_some() || opts.seed.is_some() {
+            pad_for_frame(f, opts.seed, opts.script)
+        } else {
+            [Pad::default(); 2]
+        };
+        let end = console.begin_frame(pads);
         while console.m68k.cycles() < end {
             let from = console.m68k.pc;
             console.step_m68k(false, false);
@@ -442,10 +621,13 @@ fn cmd_inspect(args: &[String]) -> Result<(), DevErr> {
         let end = console.begin_frame([p1, Pad::default()]);
         while console.m68k.cycles() < end {
             let pc = console.m68k.pc;
-            let op = console.peek_word_68k(pc);
-            let sp = console.m68k.a(7);
-            ring[ring_idx % ring.len()] = (pc, op, sp);
-            ring_idx += 1;
+            let in_custom_bios = console.custom_bios && (0x00C0_0000..0x00D0_0000).contains(&pc);
+            if !in_custom_bios {
+                let op = console.peek_word_68k(pc);
+                let sp = console.m68k.a(7);
+                ring[ring_idx % ring.len()] = (pc, op, sp);
+                ring_idx += 1;
+            }
             console.step_m68k(f + 1 == opts.frames, false);
             let next_pc = console.m68k.pc;
             let hit_only = opts.only.is_some_and(|target| next_pc == target);
@@ -552,7 +734,7 @@ fn cmd_verify(args: &[String]) -> Result<(), DevErr> {
         let mut c = load_console(&opts)?;
         let mut buf = Vec::with_capacity(opts.frames * 32);
         for f in 0..opts.frames {
-            let pads = pad_for_frame(f, opts.seed);
+            let pads = pad_for_frame(f, opts.seed, opts.script);
             c.step_frame_opts(pads, true, true);
             buf.extend_from_slice(&ram_hash(&c).to_le_bytes());
             buf.extend_from_slice(&fnv1a(c.framebuffer()).to_le_bytes());
@@ -566,7 +748,7 @@ fn cmd_verify(args: &[String]) -> Result<(), DevErr> {
     let mut a = load_console(&opts)?;
     let mut b = load_console(&opts)?;
     for f in 0..opts.frames {
-        let pads = pad_for_frame(f, opts.seed);
+        let pads = pad_for_frame(f, opts.seed, opts.script);
         a.step_frame(pads);
         b.step_frame(pads);
     }
@@ -584,7 +766,7 @@ fn cmd_core(args: &[String]) -> Result<(), DevErr> {
     let mut c = load_console(&opts)?;
     let mut buf = Vec::with_capacity(opts.frames * 8);
     for f in 0..opts.frames {
-        let pads = pad_for_frame(f, opts.seed);
+        let pads = pad_for_frame(f, opts.seed, opts.script);
         c.step_frame_opts(pads, opts.render_video, opts.render_audio);
         buf.extend_from_slice(&core_visible_hash(&c).to_le_bytes());
     }
@@ -598,7 +780,7 @@ fn cmd_reload(args: &[String]) -> Result<(), DevErr> {
     let half = opts.frames / 2;
     let mut a = load_console(&opts)?;
     for f in 0..half {
-        a.step_frame(pad_for_frame(f, opts.seed));
+        a.step_frame(pad_for_frame(f, opts.seed, opts.script));
     }
     let mut io = StateIo::save();
     a.state(&mut io);
@@ -612,7 +794,7 @@ fn cmd_reload(args: &[String]) -> Result<(), DevErr> {
     }
 
     for f in half..opts.frames {
-        let pads = pad_for_frame(f, opts.seed);
+        let pads = pad_for_frame(f, opts.seed, opts.script);
         a.step_frame(pads);
         b.step_frame(pads);
     }
@@ -639,13 +821,14 @@ fn cmd_compare(args: &[String]) -> Result<(), DevErr> {
         return Err("compare requires --firmware PATH".into());
     }
     let console = load_console(&opts)?;
-    let ours = if console.is_cd() {
-        ng_bios::build_cd_bios(opts.settings.region as u8)
+    let ours: std::sync::Arc<[u8]> = if console.is_cd() {
+        ng_bios::build_cd_bios(opts.settings.region as u8).into()
     } else {
         ng_bios::build_mvs_aes_bios(
             opts.settings.system == SystemMode::Mvs,
             opts.settings.region as u8,
         )
+        .into()
     };
     let mut watched = compare::NeoGeoWatched { console, ours };
     let fw_opts = forge_firmware::Options {
@@ -655,7 +838,19 @@ fn cmd_compare(args: &[String]) -> Result<(), DevErr> {
         digits: 6,
         ..forge_firmware::Options::default()
     };
-    let report = forge_firmware::compare(&mut watched, &|_| 0, &fw_opts);
+    let seed = opts.seed;
+    let script = opts.script;
+    let report = forge_firmware::compare(
+        &mut watched,
+        &|f| {
+            if script.is_some() || seed.is_some() {
+                u32::from(pad_for_frame(f, seed, script)[0].0)
+            } else {
+                0
+            }
+        },
+        &fw_opts,
+    );
     print!("{}", report.text());
     Ok(())
 }

@@ -36,6 +36,10 @@ pub mod cd_svc {
     pub const CD_CHECK: u16 = 0x0007;
     /// `MESS_OUT` ($C004CE): execute `BIOS_MESS_BUFFER` (`$10FF00..BIOS_MESS_POINT`).
     pub const MESS_OUT: u16 = 0x0010;
+    /// `READ_CALENDAR` ($C0045C): read live BCD date/time from NEC uPD4990A into `$10FDD2..$10FDD8`.
+    pub const READ_CALENDAR: u16 = 0x0011;
+    /// `CARD` ($C00468): execute Neo Geo memory card command (`$10FDC4` -> `$10FDC6`).
+    pub const CARD_OP: u16 = 0x0012;
 }
 
 /// Build our 512 KiB Neo Geo CD / CDZ 68000 BIOS image for `region`

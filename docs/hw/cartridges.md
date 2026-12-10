@@ -11,8 +11,10 @@ implemented in `crates/ngemu-core/src/cartridge.rs`.
   `*-c1.rom`, `.p1`, `.sp1`, `.s1`, `.m1`, `.v1`, decrypted `*d-*.rom`).
   - Automatically detects byte-swapped (little-endian) P-ROMs via the 7-byte
     `"NEO-GEO"` vs `"EN-OEG"+"O"` header at `$000100` (across all header
-    version bytes such as `$00`, `$01`, `$10`), and handles 2 MiB P1 ROMs whose
-    fixed 1 MiB bank sits in the upper half.
+    version bytes such as `$00`, `$01`, `$10`), handles 2 MiB P1 ROMs whose
+    fixed 1 MiB bank sits in the upper half, and normalizes 4 MiB banked `P2`
+    ROMs wired with inverted `A21` (`PROG42G-COM` boards where bank-ID words at
+    `$0FFFF0` or `$0FFFE0` read `[2, 3, 0, 1]`).
   - Interleaves odd/even C-ROM pairs (`c1`+`c2`, `c3`+`c4`, …) into linear
     128-byte 16×16 sprite tiles (`[bp0, bp1, bp2, bp3]` per 8-pixel row), and
     normalizes 4 MiB (32 Mbit) C-ROM mask dumps wired with `NEO-273` inverted

@@ -369,7 +369,12 @@ impl Cpu {
                 );
                 continue;
             }
-            let op = self.bus_read_word_raw(bus, self.pc);
+            let a = self.pc & 0x00FF_FFFE;
+            let wait = bus.wait_cycles(a, self.cycles);
+            if wait != 0 {
+                self.cycles = self.cycles.wrapping_add(wait);
+            }
+            let op = bus.fetch_word(a, self.cycles);
             self.current_ir = op;
             self.pc = self.pc.wrapping_add(2);
             let took_exception = match self.execute_opcode(bus, op) {
@@ -410,7 +415,12 @@ impl Cpu {
             return self.cycles - start;
         }
 
-        let op = self.bus_read_word_raw(bus, self.pc);
+        let a = self.pc & 0x00FF_FFFE;
+        let wait = bus.wait_cycles(a, self.cycles);
+        if wait != 0 {
+            self.cycles = self.cycles.wrapping_add(wait);
+        }
+        let op = bus.fetch_word(a, self.cycles);
         self.current_ir = op;
         self.pc = self.pc.wrapping_add(2);
 
