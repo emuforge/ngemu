@@ -44,6 +44,8 @@ pub struct CdHardware {
     pub pcm_ram: Vec<u8>,
     /// 128 KiB Fix Tile DRAM.
     pub fix_ram: Vec<u8>,
+    /// Cached flag: true if `fix_ram` contains at least one non-zero byte.
+    pub fix_ram_nonempty: bool,
     /// 64 KiB Z80 Sound DRAM.
     pub z80_ram: Vec<u8>,
     /// 8 KiB battery-backed internal save RAM.
@@ -126,6 +128,7 @@ impl CdHardware {
             spr_ram: vec![0u8; SPR_RAM_SIZE],
             pcm_ram: vec![0u8; PCM_RAM_SIZE],
             fix_ram: vec![0u8; FIX_RAM_SIZE],
+            fix_ram_nonempty: false,
             z80_ram: vec![0u8; Z80_RAM_SIZE],
             backup_ram: vec![0u8; CD_SRAM_SIZE],
             upload_zone: 0,
@@ -162,6 +165,7 @@ impl CdHardware {
         self.spr_ram.fill(0);
         self.pcm_ram.fill(0);
         self.fix_ram.fill(0);
+        self.fix_ram_nonempty = false;
         self.z80_ram.fill(0);
         self.upload_zone = 0;
         self.spr_bank = 0;
@@ -222,7 +226,12 @@ impl CdHardware {
                     self.z80_ram[(o >> 1) & 0xFFFF] = val;
                 }
             }
-            5 => self.fix_ram[o & 0x1_FFFF] = val,
+            5 => {
+                self.fix_ram[o & 0x1_FFFF] = val;
+                if val != 0 {
+                    self.fix_ram_nonempty = true;
+                }
+            }
             _ => {}
         }
     }
@@ -287,7 +296,11 @@ impl CdHardware {
             "FIX" => {
                 let end = (off + data.len()).min(self.fix_ram.len());
                 if off < end {
-                    self.fix_ram[off..end].copy_from_slice(&data[..end - off]);
+                    let slice = &data[..end - off];
+                    self.fix_ram[off..end].copy_from_slice(slice);
+                    if !self.fix_ram_nonempty && slice.iter().any(|&b| b != 0) {
+                        self.fix_ram_nonempty = true;
+                    }
                 }
             }
             "Z80" => {
@@ -525,6 +538,7 @@ impl Stateful for CdHardware {
             if io.loading() {
                 self.cdda_sector_off = (off as usize).min(SECTOR - 4);
                 self.cdda_buf_valid = false;
+                self.fix_ram_nonempty = self.fix_ram.iter().any(|&b| b != 0);
             }
         });
     }

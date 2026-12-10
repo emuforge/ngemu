@@ -69,6 +69,8 @@ pub struct FmOperator {
     pub key_on: bool,
     /// Last output (used for Op 1 feedback).
     pub out_prev: [i32; 2],
+    /// Cached 20-bit phase increment per FM sample (derived from `fnum`, `block`, `dt`, `mul`).
+    pub(crate) phase_inc: u32,
 }
 
 impl Default for FmOperator {
@@ -97,6 +99,7 @@ impl FmOperator {
             env_state: EnvState::Off,
             key_on: false,
             out_prev: [0; 2],
+            phase_inc: 0,
         }
     }
 
@@ -199,6 +202,9 @@ impl FmTables {
     /// 10-bit total attenuation (`0..=1023`). Returns signed 14-bit sample (`-8192..=8191`).
     #[inline(always)]
     pub(crate) fn eval_op(&self, phase10: u32, att10: u16) -> i32 {
+        if att10 >= 832 {
+            return 0;
+        }
         let idx = (phase10 & 0x3FF) as usize;
         let total_att = u32::from(self.sin_att[idx]) + (u32::from(att10) << 2);
         let shift = total_att >> 8;
@@ -251,7 +257,21 @@ const EG_INC: [[u8; 8]; 16] = [
     [1, 2, 2, 2, 1, 2, 2, 2],
 ];
 
+/// Compute a single operator's 20-bit phase increment from `(fnum, block, dt, mul)`.
+#[inline(always)]
+pub(crate) fn calc_phase_inc(fnum: u16, block: u8, dt: u8, mul: u8) -> u32 {
+    let keycode = ((block << 2) | ((fnum >> 9) as u8 & 3)) & 31;
+    let base_inc = (u32::from(fnum) << block) >> 1;
+    let dt_mag = u32::from(DT_TABLE[usize::from(dt & 3)][usize::from(keycode)]);
+    let detuned =
+        if dt & 4 != 0 { base_inc.wrapping_sub(dt_mag) } else { base_inc.wrapping_add(dt_mag) }
+            & 0x1FFFF;
+    if mul == 0 { detuned >> 1 } else { detuned.wrapping_mul(u32::from(mul)) }
+}
+
 /// Advance one FM channel by one 55.555 kHz sample, returning `(left, right)` in i32.
+/// When `emit` is `false`, all state (`phase`, envelope, and Op1 `out_prev`) still
+/// advances identically, while Op2/Op3/Op4 synthesis and output mixing are skipped.
 pub(crate) fn step_fm_channel(
     ch: &mut FmChannel,
     ch_slot_fnums: Option<([u16; 3], [u8; 3])>,
@@ -259,37 +279,45 @@ pub(crate) fn step_fm_channel(
     tick_eg: bool,
     lfo_am: u16,
     tables: &FmTables,
+    emit: bool,
 ) -> (i32, i32) {
+    // Fast path when every operator on this channel is silent (`EnvState::Off` and attenuated).
+    let all_off = ch.ops[0].env_state == EnvState::Off
+        && ch.ops[1].env_state == EnvState::Off
+        && ch.ops[2].env_state == EnvState::Off
+        && ch.ops[3].env_state == EnvState::Off
+        && ch.ops[0].env_level >= 832
+        && ch.ops[1].env_level >= 832
+        && ch.ops[2].env_level >= 832
+        && ch.ops[3].env_level >= 832;
+    if all_off {
+        for op in &mut ch.ops {
+            op.phase = op.phase.wrapping_add(op.phase_inc) & 0xF_FFFF;
+        }
+        ch.ops[0].out_prev[1] = ch.ops[0].out_prev[0];
+        ch.ops[0].out_prev[0] = 0;
+        return (0, 0);
+    }
+
     let mut op_out = [0i32; 4];
 
     for op_idx in 0..4 {
-        let (fnum, block) = if let Some((fnums, blocks)) = ch_slot_fnums {
-            match op_idx {
-                0 => (fnums[0], blocks[0]),
-                1 => (fnums[1], blocks[1]),
-                2 => (fnums[2], blocks[2]),
-                _ => (ch.fnum, ch.block),
-            }
-        } else {
-            (ch.fnum, ch.block)
-        };
-
-        let keycode = ((block << 2) | ((fnum >> 9) as u8 & 3)) & 31;
         let op = &mut ch.ops[op_idx];
-
-        // Phase increment (20-bit accumulator).
-        let base_inc = (u32::from(fnum) << block) >> 1;
-        let dt_mag = u32::from(DT_TABLE[usize::from(op.dt & 3)][usize::from(keycode)]);
-        let detuned = if op.dt & 4 != 0 {
-            base_inc.wrapping_sub(dt_mag)
-        } else {
-            base_inc.wrapping_add(dt_mag)
-        } & 0x1FFFF;
-        let inc = if op.mul == 0 { detuned >> 1 } else { detuned.wrapping_mul(u32::from(op.mul)) };
-        op.phase = op.phase.wrapping_add(inc) & 0xF_FFFF;
+        op.phase = op.phase.wrapping_add(op.phase_inc) & 0xF_FFFF;
 
         // Envelope generator (ticks every 3 FM samples).
-        if tick_eg {
+        if tick_eg && !matches!(op.env_state, EnvState::Off) {
+            let keycode = if let Some((fnums, blocks)) = ch_slot_fnums {
+                let (fnum, block) = match op_idx {
+                    0 => (fnums[0], blocks[0]),
+                    1 => (fnums[1], blocks[1]),
+                    2 => (fnums[2], blocks[2]),
+                    _ => (ch.fnum, ch.block),
+                };
+                ((block << 2) | ((fnum >> 9) as u8 & 3)) & 31
+            } else {
+                ((ch.block << 2) | ((ch.fnum >> 9) as u8 & 3)) & 31
+            };
             let ksr = keycode >> (3 - op.ks);
             let raw_rate = match op.env_state {
                 EnvState::Attack => op.ar * 2,
@@ -369,6 +397,10 @@ pub(crate) fn step_fm_channel(
     op_out[0] = tables.eval_op(p0, att_for(&ch.ops[0]));
     ch.ops[0].out_prev[1] = ch.ops[0].out_prev[0];
     ch.ops[0].out_prev[0] = op_out[0];
+
+    if !emit {
+        return (0, 0);
+    }
 
     // Evaluate Op2, Op3, Op4 according to the 8 Yamaha OPN algorithms.
     // Phase modulation shift: 14-bit output >> 1 feeds 10-bit phase (standard OPN index).

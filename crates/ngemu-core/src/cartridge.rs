@@ -35,8 +35,8 @@ pub struct Cartridge {
     pub v_rom_a: Vec<u8>,
     /// ADPCM-B sample ROM (separate V2 ROM if present, otherwise shared with `v_rom_a`).
     pub v_rom_b: Vec<u8>,
-    /// Decoded/interleaved 16×16 sprite tile ROM (128 bytes/tile, `[bp0, bp1, bp2, bp3]` per row).
-    pub c_rom: Vec<u8>,
+    /// Pre-packed 4bpp 16×16 sprite tiles (32 `u32` = 128 bytes/tile: `[left, right]` per row).
+    pub c_tiles: Vec<u32>,
     /// Cartridge board hardware.
     pub board: Board,
     /// Neo Geo Hardware (NGH) ID from the 68k header (`$000108`).
@@ -196,48 +196,96 @@ impl Cartridge {
             let _ = write!(&mut title_id, "{b:02x}");
         }
 
-        Self { p_rom, s_rom, m_rom, v_rom_a, v_rom_b, c_rom, board, ngh_id, title_id }
+        let c_tiles = ng_video::pack_sprite_tiles(&c_rom);
+        Self { p_rom, s_rom, m_rom, v_rom_a, v_rom_b, c_tiles, board, ngh_id, title_id }
     }
 
-    /// Read a byte from the fixed 1 MiB P-ROM region (`$000000..$0FFFFF`).
-    #[inline(always)]
-    pub fn read_p_fixed_byte(&self, addr: u32) -> u8 {
+    #[cold]
+    #[inline(never)]
+    fn read_p_fixed_byte_wrap(&self, addr: u32) -> u8 {
         let len = self.p_rom.len().min(0x10_0000);
-        if len == 0 {
-            return 0xFF;
-        }
-        self.p_rom[(addr as usize) % len]
+        if len == 0 { 0xFF } else { self.p_rom[(addr as usize) % len] }
     }
 
-    /// Read a big-endian word from the fixed 1 MiB P-ROM region (`$000000..$0FFFFF`).
-    #[inline(always)]
-    pub fn read_p_fixed_word(&self, addr: u32) -> u16 {
+    #[cold]
+    #[inline(never)]
+    fn read_p_fixed_word_wrap(&self, addr: u32) -> u16 {
         let len = self.p_rom.len().min(0x10_0000);
         if len < 2 {
             return 0xFFFF;
         }
         let off = (addr as usize) % len;
-        u16::from_be_bytes([self.p_rom[off], self.p_rom[(off + 1) % len]])
+        if off + 1 < len {
+            u16::from_be_bytes([self.p_rom[off], self.p_rom[off + 1]])
+        } else {
+            u16::from_be_bytes([self.p_rom[off], self.p_rom[0]])
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn read_p_bank_byte_wrap(&self, raw: usize) -> u8 {
+        let len = self.p_rom.len();
+        if len == 0 { 0xFF } else { self.p_rom[raw % len] }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn read_p_bank_word_wrap(&self, raw: usize) -> u16 {
+        let len = self.p_rom.len();
+        if len < 2 {
+            return 0xFFFF;
+        }
+        let off = raw % len;
+        if off + 1 < len {
+            u16::from_be_bytes([self.p_rom[off], self.p_rom[off + 1]])
+        } else {
+            u16::from_be_bytes([self.p_rom[off], self.p_rom[0]])
+        }
+    }
+
+    /// Read a byte from the fixed 1 MiB P-ROM region (`$000000..$0FFFFF`).
+    #[inline(always)]
+    pub fn read_p_fixed_byte(&self, addr: u32) -> u8 {
+        let o = addr as usize;
+        if o < 0x10_0000
+            && let Some(&b) = self.p_rom.get(o)
+        {
+            return b;
+        }
+        self.read_p_fixed_byte_wrap(addr)
+    }
+
+    /// Read a big-endian word from the fixed 1 MiB P-ROM region (`$000000..$0FFFFF`).
+    #[inline(always)]
+    pub fn read_p_fixed_word(&self, addr: u32) -> u16 {
+        let o = addr as usize;
+        if o + 1 < 0x10_0000
+            && let Some(pair) = self.p_rom.get(o..o + 2)
+        {
+            return u16::from_be_bytes([pair[0], pair[1]]);
+        }
+        self.read_p_fixed_word_wrap(addr)
     }
 
     /// Read a byte from the banked 1 MiB P-ROM window (`$200000..$2FFFFF`).
     #[inline(always)]
     pub fn read_p_bank_byte(&self, bank_offset: usize, offset_in_bank: u32) -> u8 {
-        if self.p_rom.is_empty() {
-            return 0xFF;
+        let raw = bank_offset + (offset_in_bank as usize & 0xF_FFFF);
+        if let Some(&b) = self.p_rom.get(raw) {
+            return b;
         }
-        let addr = (bank_offset + (offset_in_bank as usize & 0xF_FFFF)) % self.p_rom.len();
-        self.p_rom[addr]
+        self.read_p_bank_byte_wrap(raw)
     }
 
     /// Read a big-endian word from the banked 1 MiB P-ROM window (`$200000..$2FFFFF`).
     #[inline(always)]
     pub fn read_p_bank_word(&self, bank_offset: usize, offset_in_bank: u32) -> u16 {
-        if self.p_rom.len() < 2 {
-            return 0xFFFF;
+        let raw = bank_offset + (offset_in_bank as usize & 0xF_FFFF);
+        if let Some(pair) = self.p_rom.get(raw..raw + 2) {
+            return u16::from_be_bytes([pair[0], pair[1]]);
         }
-        let off = (bank_offset + (offset_in_bank as usize & 0xF_FFFF)) % self.p_rom.len();
-        u16::from_be_bytes([self.p_rom[off], self.p_rom[(off + 1) % self.p_rom.len()]])
+        self.read_p_bank_word_wrap(raw)
     }
 }
 

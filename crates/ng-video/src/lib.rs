@@ -44,6 +44,134 @@ pub const MAX_SPRITES_PER_LINE: usize = 96;
 /// Total sprite slots in VRAM (`0..381`, with sprite 0 normally unused/sticky anchor).
 pub const MAX_SPRITES: usize = 381;
 
+/// Compact pre-decoded sprite header for one `height > 0` sprite slot.
+#[derive(Clone, Copy)]
+struct SpriteHeader {
+    index: u16,
+    y_pos: u16,
+    sx: i16,
+    v_shrink: u8,
+    h_shrink: u8,
+    height: u8,
+    x_visible: bool,
+}
+
+/// Pre-resolved visible sprite entry for a single scanline.
+#[derive(Debug, Clone, Copy, Default)]
+struct LineSprite {
+    scb1_off: u16,
+    sx: i16,
+    tile_row: u8,
+    h_shrink: u8,
+}
+
+/// 256-entry lookup table spreading an 8-bit bitplane byte into bits `0, 4, 8, ..., 28`.
+const BITPLANE_EXPAND: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut b = 0usize;
+    while b < 256 {
+        let mut out = 0u32;
+        let mut bit = 0u32;
+        while bit < 8 {
+            if (b & (1 << bit)) != 0 {
+                out |= 1u32 << (bit * 4);
+            }
+            bit += 1;
+        }
+        table[b] = out;
+        b += 1;
+    }
+    table
+};
+
+/// Convert planar Neo Geo C-ROM tiles (128 bytes/tile: right half at `+0..64`,
+/// left half at `+64..128`, 4 planar bytes `[bp0, bp1, bp2, bp3]` per 8-pixel row)
+/// into packed 4bpp `u32` pairs (32 `u32` = 128 bytes/tile: `[left, right]` per row).
+#[must_use]
+pub fn pack_sprite_tiles(planar: &[u8]) -> Vec<u32> {
+    let total_tiles = planar.len() / 128;
+    let mut out = vec![0u32; total_tiles * 32];
+    for t in 0..total_tiles {
+        let src_base = t * 128;
+        let dst_base = t * 32;
+        for row in 0..16 {
+            let lo = src_base + 64 + row * 4;
+            let ro = src_base + row * 4;
+            out[dst_base + row * 2] = BITPLANE_EXPAND[usize::from(planar[lo])]
+                | (BITPLANE_EXPAND[usize::from(planar[lo + 1])] << 1)
+                | (BITPLANE_EXPAND[usize::from(planar[lo + 2])] << 2)
+                | (BITPLANE_EXPAND[usize::from(planar[lo + 3])] << 3);
+            out[dst_base + row * 2 + 1] = BITPLANE_EXPAND[usize::from(planar[ro])]
+                | (BITPLANE_EXPAND[usize::from(planar[ro + 1])] << 1)
+                | (BITPLANE_EXPAND[usize::from(planar[ro + 2])] << 2)
+                | (BITPLANE_EXPAND[usize::from(planar[ro + 3])] << 3);
+        }
+    }
+    out
+}
+
+/// Read-only source of 16×16 sprite tile rows (either planar bytes or pre-packed `u32` pairs).
+trait SpriteTiles {
+    fn total_tiles(&self) -> usize;
+    fn row_packed(&self, tile_num: usize, row: usize) -> (u32, u32);
+}
+
+struct PlanarTiles<'a>(&'a [u8]);
+
+impl SpriteTiles for PlanarTiles<'_> {
+    #[inline(always)]
+    fn total_tiles(&self) -> usize {
+        self.0.len() / 128
+    }
+
+    #[inline(always)]
+    fn row_packed(&self, tile_num: usize, row: usize) -> (u32, u32) {
+        let tile_base = tile_num * 128;
+        let left_off = tile_base + 64 + row * 4;
+        let right_off = tile_base + row * 4;
+        let lp0 = self.0[left_off];
+        let lp1 = self.0[left_off + 1];
+        let lp2 = self.0[left_off + 2];
+        let lp3 = self.0[left_off + 3];
+        let rp0 = self.0[right_off];
+        let rp1 = self.0[right_off + 1];
+        let rp2 = self.0[right_off + 2];
+        let rp3 = self.0[right_off + 3];
+        let left = if (lp0 | lp1 | lp2 | lp3) != 0 {
+            BITPLANE_EXPAND[usize::from(lp0)]
+                | (BITPLANE_EXPAND[usize::from(lp1)] << 1)
+                | (BITPLANE_EXPAND[usize::from(lp2)] << 2)
+                | (BITPLANE_EXPAND[usize::from(lp3)] << 3)
+        } else {
+            0
+        };
+        let right = if (rp0 | rp1 | rp2 | rp3) != 0 {
+            BITPLANE_EXPAND[usize::from(rp0)]
+                | (BITPLANE_EXPAND[usize::from(rp1)] << 1)
+                | (BITPLANE_EXPAND[usize::from(rp2)] << 2)
+                | (BITPLANE_EXPAND[usize::from(rp3)] << 3)
+        } else {
+            0
+        };
+        (left, right)
+    }
+}
+
+struct PackedTiles<'a>(&'a [u32]);
+
+impl SpriteTiles for PackedTiles<'_> {
+    #[inline(always)]
+    fn total_tiles(&self) -> usize {
+        self.0.len() / 32
+    }
+
+    #[inline(always)]
+    fn row_packed(&self, tile_num: usize, row: usize) -> (u32, u32) {
+        let off = tile_num * 32 + row * 2;
+        (self.0[off], self.0[off + 1])
+    }
+}
+
 /// LSPC2 video processor state, VRAM, palette RAM, and framebuffer.
 #[derive(Clone)]
 pub struct Lspc2 {
@@ -103,6 +231,20 @@ pub struct Lspc2 {
     color_lut: Box<[[u8; 4]; 65536]>,
     /// Precomputed shadow RGBA color lookup table.
     shadow_lut: Box<[[u8; 4]; 65536]>,
+    /// Cached normal RGBA colors for both palette banks (kept in sync with `palette_ram`).
+    pal_rgba_normal: Box<[[[u8; 4]; 0x1000]; 2]>,
+    /// Cached shadow RGBA colors for both palette banks (kept in sync with `palette_ram`).
+    pal_rgba_shadow: Box<[[[u8; 4]; 0x1000]; 2]>,
+    /// Cached `height > 0` sprite headers decoded from `vram_high` (SCB2/3/4).
+    active_sprites: Vec<SpriteHeader>,
+    /// True whenever `vram_high` changed and `active_sprites` must be rebuilt.
+    scb_dirty: bool,
+    /// Pre-bucketed visible sprites per scanline (built once at `y == 0` when SCB is static).
+    line_sprites: Box<[LineSprite; SCREEN_HEIGHT * MAX_SPRITES_PER_LINE]>,
+    /// Number of visible sprites cached in `line_sprites` for each scanline `0..224`.
+    line_counts: Box<[u8; SCREEN_HEIGHT]>,
+    /// True while `line_sprites` matches current `vram_high`.
+    line_cache_valid: bool,
     /// Rendered `320 × 224` RGBA8888 framebuffer (`320 * 224 * 4` bytes).
     framebuffer: Box<[u8; SCREEN_WIDTH * SCREEN_HEIGHT * 4]>,
 }
@@ -117,6 +259,10 @@ impl Lspc2 {
     /// Create a newly powered-on LSPC2 video processor.
     #[must_use]
     pub fn new() -> Self {
+        let color_lut = build_color_lut(false);
+        let shadow_lut = build_color_lut(true);
+        let c0 = color_lut[0];
+        let s0 = shadow_lut[0];
         Self {
             vram_low: vec![0u16; 0x8000].into_boxed_slice().try_into().expect("32K words"),
             vram_high: vec![0u16; 0x0800].into_boxed_slice().try_into().expect("2K words"),
@@ -141,8 +287,18 @@ impl Lspc2 {
             video_enabled: true,
             use_bios_fix: true,
             l0_table: generate_l0_table(),
-            color_lut: build_color_lut(false),
-            shadow_lut: build_color_lut(true),
+            color_lut,
+            shadow_lut,
+            pal_rgba_normal: Box::new([[c0; 0x1000]; 2]),
+            pal_rgba_shadow: Box::new([[s0; 0x1000]; 2]),
+            active_sprites: Vec::with_capacity(MAX_SPRITES),
+            scb_dirty: true,
+            line_sprites: vec![LineSprite::default(); SCREEN_HEIGHT * MAX_SPRITES_PER_LINE]
+                .into_boxed_slice()
+                .try_into()
+                .expect("line_sprites"),
+            line_counts: Box::new([0u8; SCREEN_HEIGHT]),
+            line_cache_valid: false,
             framebuffer: vec![0u8; SCREEN_WIDTH * SCREEN_HEIGHT * 4]
                 .into_boxed_slice()
                 .try_into()
@@ -171,6 +327,8 @@ impl Lspc2 {
         self.sprites_enabled = true;
         self.video_enabled = true;
         self.use_bios_fix = true;
+        self.scb_dirty = true;
+        self.line_cache_valid = false;
     }
 
     /// Return the rendered `320 × 224 × 4` RGBA8888 framebuffer.
@@ -195,7 +353,12 @@ impl Lspc2 {
         if addr < 0x8000 {
             self.vram_low[usize::from(addr)] = val;
         } else {
-            self.vram_high[usize::from(addr & 0x07FF)] = val;
+            let idx = usize::from(addr & 0x07FF);
+            if self.vram_high[idx] != val {
+                self.vram_high[idx] = val;
+                self.scb_dirty = true;
+                self.line_cache_valid = false;
+            }
         }
     }
 
@@ -208,7 +371,198 @@ impl Lspc2 {
     /// Write a word to the active palette RAM bank (`offset` in `0..4096`).
     #[inline(always)]
     pub fn write_palette(&mut self, index: usize, val: u16) {
-        self.palette_ram[usize::from(self.palette_bank & 1)][index & 0x0FFF] = val;
+        let bank = usize::from(self.palette_bank & 1);
+        let idx = index & 0x0FFF;
+        self.palette_ram[bank][idx] = val;
+        let c = usize::from(val);
+        self.pal_rgba_normal[bank][idx] = self.color_lut[c];
+        self.pal_rgba_shadow[bank][idx] = self.shadow_lut[c];
+    }
+
+    /// Rebuild cached RGBA entries for one palette bank after direct bulk writes (e.g. CD DMA).
+    pub fn rebuild_palette_cache_bank(&mut self, bank: usize) {
+        let b = bank & 1;
+        let raw = &self.palette_ram[b];
+        let norm = &mut self.pal_rgba_normal[b];
+        let shad = &mut self.pal_rgba_shadow[b];
+        for i in 0..0x1000 {
+            let c = usize::from(raw[i]);
+            norm[i] = self.color_lut[c];
+            shad[i] = self.shadow_lut[c];
+        }
+    }
+
+    /// Rebuild cached RGBA entries for both palette banks (e.g. after savestate load).
+    pub(crate) fn rebuild_caches(&mut self) {
+        self.rebuild_palette_cache_bank(0);
+        self.rebuild_palette_cache_bank(1);
+        self.scb_dirty = true;
+        self.line_cache_valid = false;
+    }
+
+    /// Populate `line_sprites`/`line_counts` for all 224 scanlines from `active_sprites`.
+    fn build_line_sprite_cache(&mut self) {
+        self.line_counts.fill(0);
+        let mut line_seen = [0u8; SCREEN_HEIGHT];
+
+        for spr in &self.active_sprites {
+            if spr.v_shrink == 0xFF && spr.height < 33 {
+                // Fast exact interval for unshrunk clipped sprites (the vast majority).
+                let base = (16u16.wrapping_add(spr.y_pos)) & 0x1FF;
+                let h_px = u16::from(spr.height) << 4;
+
+                // Interval 1: no wrap around 512 (`sprite_line = base + y`).
+                let end1 = usize::from(h_px.saturating_sub(base)).min(SCREEN_HEIGHT);
+                for y in 0..end1 {
+                    let seen = line_seen[y];
+                    if seen < MAX_SPRITES_PER_LINE as u8 {
+                        line_seen[y] = seen + 1;
+                        if spr.x_visible {
+                            let sl = usize::from(base) + y;
+                            let c = usize::from(self.line_counts[y]);
+                            self.line_sprites[y * MAX_SPRITES_PER_LINE + c] = LineSprite {
+                                scb1_off: spr.index * 64 + ((sl >> 4) as u16) * 2,
+                                sx: spr.sx,
+                                tile_row: (sl & 0xF) as u8,
+                                h_shrink: spr.h_shrink,
+                            };
+                            self.line_counts[y] = (c + 1) as u8;
+                        }
+                    }
+                }
+
+                // Interval 2: wrapped around 512 (`sprite_line = base + y - 512`).
+                if base > 0 {
+                    let start2 = usize::from(512 - base);
+                    if start2 < SCREEN_HEIGHT {
+                        let end2 = (start2 + usize::from(h_px)).min(SCREEN_HEIGHT);
+                        for y in start2..end2 {
+                            let seen = line_seen[y];
+                            if seen < MAX_SPRITES_PER_LINE as u8 {
+                                line_seen[y] = seen + 1;
+                                if spr.x_visible {
+                                    let sl = y - start2;
+                                    let c = usize::from(self.line_counts[y]);
+                                    self.line_sprites[y * MAX_SPRITES_PER_LINE + c] = LineSprite {
+                                        scb1_off: spr.index * 64 + ((sl >> 4) as u16) * 2,
+                                        sx: spr.sx,
+                                        tile_row: (sl & 0xF) as u8,
+                                        h_shrink: spr.h_shrink,
+                                    };
+                                    self.line_counts[y] = (c + 1) as u8;
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                let v_base = usize::from(spr.v_shrink) * 256;
+                for y in 0..SCREEN_HEIGHT {
+                    let seen = line_seen[y];
+                    if seen >= MAX_SPRITES_PER_LINE as u8 {
+                        continue;
+                    }
+                    let y_in_256 = (y + 16) as u16;
+                    let sprite_line = y_in_256.wrapping_add(spr.y_pos) & 0x1FF;
+                    let (tile_slot, tile_row) = if spr.v_shrink == 0xFF {
+                        (usize::from(sprite_line >> 4), usize::from(sprite_line & 0xF))
+                    } else if spr.height >= 33 {
+                        if sprite_line < 256 {
+                            let b = self.l0_table[v_base + usize::from(sprite_line)];
+                            (usize::from(b >> 4), usize::from(b & 0xF))
+                        } else {
+                            let inv = 511 - usize::from(sprite_line);
+                            let b = self.l0_table[v_base + inv];
+                            (usize::from((b >> 4) ^ 31), usize::from((b & 0xF) ^ 15))
+                        }
+                    } else {
+                        let (slot, row) = if sprite_line < 256 {
+                            if usize::from(sprite_line) > usize::from(spr.v_shrink) {
+                                continue;
+                            }
+                            let b = self.l0_table[v_base + usize::from(sprite_line)];
+                            (usize::from(b >> 4), usize::from(b & 0xF))
+                        } else {
+                            let inv = 511 - usize::from(sprite_line);
+                            if inv > usize::from(spr.v_shrink) {
+                                continue;
+                            }
+                            let b = self.l0_table[v_base + inv];
+                            (usize::from((b >> 4) ^ 31), usize::from((b & 0xF) ^ 15))
+                        };
+                        if slot >= usize::from(spr.height) {
+                            continue;
+                        }
+                        (slot, row)
+                    };
+                    line_seen[y] = seen + 1;
+                    if spr.x_visible {
+                        let c = usize::from(self.line_counts[y]);
+                        self.line_sprites[y * MAX_SPRITES_PER_LINE + c] = LineSprite {
+                            scb1_off: spr.index * 64 + (tile_slot as u16) * 2,
+                            sx: spr.sx,
+                            tile_row: tile_row as u8,
+                            h_shrink: spr.h_shrink,
+                        };
+                        self.line_counts[y] = (c + 1) as u8;
+                    }
+                }
+            }
+        }
+        self.line_cache_valid = true;
+    }
+
+    /// Rebuild `active_sprites` from SCB2/3/4 (`vram_high`) whenever `scb_dirty` is set.
+    fn rebuild_active_sprites(&mut self) {
+        self.active_sprites.clear();
+        let mut prev_x: i32 = 0;
+        let mut prev_y_pos: u16 = 0;
+        let mut prev_v_shrink: u8 = 0xFF;
+        let mut prev_h_shrink: u8 = 0x0F;
+        let mut prev_height: u8 = 0;
+
+        for s in 0..MAX_SPRITES {
+            let scb2 = self.vram_high[s];
+            let scb3 = self.vram_high[0x200 + s];
+            let scb4 = self.vram_high[0x400 + s];
+
+            let sticky = (scb3 & 0x0040) != 0;
+            let h_shrink = ((scb2 >> 8) & 0x0F) as u8;
+            let (x_pos, y_pos, v_shrink, height) = if sticky {
+                let x = (prev_x + i32::from(prev_h_shrink) + 1) & 0x1FF;
+                (x, prev_y_pos, prev_v_shrink, prev_height)
+            } else {
+                let x = i32::from((scb4 >> 7) & 0x1FF);
+                let yp = (scb3 >> 7) & 0x1FF;
+                let vs = (scb2 & 0xFF) as u8;
+                let h = (scb3 & 0x3F) as u8;
+                (x, yp, vs, h)
+            };
+
+            prev_x = x_pos;
+            prev_y_pos = y_pos;
+            prev_v_shrink = v_shrink;
+            prev_h_shrink = h_shrink;
+            prev_height = height;
+
+            if height == 0 {
+                continue;
+            }
+
+            let sx = if x_pos >= 0x1F0 { x_pos - 0x200 } else { x_pos };
+            let width = i32::from(h_shrink) + 1;
+            let x_visible = sx + width > 0 && sx < SCREEN_WIDTH as i32;
+            self.active_sprites.push(SpriteHeader {
+                index: s as u16,
+                y_pos,
+                sx: sx as i16,
+                v_shrink,
+                h_shrink,
+                height,
+                x_visible,
+            });
+        }
+        self.scb_dirty = false;
     }
 
     /// Read an LSPC2 memory-mapped register (`$3C0000..=$3C000F`, masked by `addr & 0xE`).
@@ -320,6 +674,16 @@ impl Lspc2 {
     ///   quadrant order TR/BR/TL/BL, 4 planar bytes `[bp0, bp1, bp2, bp3]` per 8-pixel row).
     /// - `s_tiles`: active fix layer ROM/RAM bytes (32 bytes per 8×8 tile).
     pub fn step_scanline(&mut self, c_tiles: &[u8], s_tiles: &[u8]) {
+        self.step_scanline_impl(PlanarTiles(c_tiles), s_tiles);
+    }
+
+    /// Advance LSPC2 by one scanline using pre-packed 4bpp sprite tiles from
+    /// [`pack_sprite_tiles`] (32 `u32` = 128 bytes per 16×16 tile).
+    pub fn step_scanline_packed(&mut self, c_tiles_packed: &[u32], s_tiles: &[u8]) {
+        self.step_scanline_impl(PackedTiles(c_tiles_packed), s_tiles);
+    }
+
+    fn step_scanline_impl<T: SpriteTiles>(&mut self, c_tiles: T, s_tiles: &[u8]) {
         // Reload timer at start of active display if bit 5 is set.
         if self.scanline == FIRST_VISIBLE_SCANLINE && (self.timer_control & 0x20 != 0) {
             self.timer_counter = self.timer_reload;
@@ -327,7 +691,7 @@ impl Lspc2 {
 
         if self.scanline >= FIRST_VISIBLE_SCANLINE && self.scanline < LAST_VISIBLE_SCANLINE {
             let y = usize::from(self.scanline - FIRST_VISIBLE_SCANLINE);
-            self.render_scanline(y, c_tiles, s_tiles);
+            self.render_scanline_impl(y, c_tiles, s_tiles);
         }
 
         // Advance timer across this scanline (384 pixel clocks at 6 MHz).
@@ -352,8 +716,23 @@ impl Lspc2 {
 
     /// Render a single active scanline `y` (`0..224`) into the RGBA framebuffer.
     pub fn render_scanline(&mut self, y: usize, c_tiles: &[u8], s_tiles: &[u8]) {
-        let lut = if self.shadow { &self.shadow_lut } else { &self.color_lut };
-        let pal = &self.palette_ram[usize::from(self.palette_bank & 1)];
+        self.render_scanline_impl(y, PlanarTiles(c_tiles), s_tiles);
+    }
+
+    fn render_scanline_impl<T: SpriteTiles>(&mut self, y: usize, c_tiles: T, s_tiles: &[u8]) {
+        let total_tiles = c_tiles.total_tiles();
+        if self.sprites_enabled && total_tiles > 0 {
+            if self.scb_dirty {
+                self.rebuild_active_sprites();
+            }
+            if y == 0 && !self.line_cache_valid {
+                self.build_line_sprite_cache();
+            }
+        }
+
+        let bank = usize::from(self.palette_bank & 1);
+        let pal_rgba =
+            if self.shadow { &self.pal_rgba_shadow[bank] } else { &self.pal_rgba_normal[bank] };
         let row_out = &mut self.framebuffer[y * SCREEN_WIDTH * 4..(y + 1) * SCREEN_WIDTH * 4];
 
         if !self.video_enabled {
@@ -364,200 +743,340 @@ impl Lspc2 {
         }
 
         // Fill scanline with backdrop color at palette address $401FFE (word index 0x0FFF).
-        let bg = lut[usize::from(pal[0x0FFF])];
+        let bg = pal_rgba[0x0FFF];
         for px in row_out.as_chunks_mut::<4>().0 {
             *px = bg;
         }
 
         // 1. Sprite layer (up to 96 active sprites per scanline).
-        if self.sprites_enabled && !c_tiles.is_empty() {
-            render_sprites_on_line(
-                y,
-                row_out,
-                &self.vram_low,
-                &self.vram_high,
-                &self.l0_table,
-                self.auto_anim_disable,
-                self.auto_anim_counter,
-                c_tiles,
-                pal,
-                lut,
-            );
+        if self.sprites_enabled && total_tiles > 0 {
+            if self.line_cache_valid {
+                let count = usize::from(self.line_counts[y]);
+                let base = y * MAX_SPRITES_PER_LINE;
+                render_cached_sprites_on_line(
+                    row_out,
+                    &self.vram_low,
+                    &self.line_sprites[base..base + count],
+                    self.auto_anim_disable,
+                    self.auto_anim_counter,
+                    &c_tiles,
+                    total_tiles,
+                    pal_rgba,
+                );
+            } else {
+                render_sprites_on_line(
+                    y,
+                    row_out,
+                    &self.vram_low,
+                    &self.active_sprites,
+                    &self.l0_table,
+                    self.auto_anim_disable,
+                    self.auto_anim_counter,
+                    &c_tiles,
+                    total_tiles,
+                    pal_rgba,
+                );
+            }
         }
 
         // 2. Fix layer (drawn on top of sprites; 40×28 visible tiles, rows 2..30 of 40×32 map).
         if self.fix_enabled && !s_tiles.is_empty() {
-            render_fix_on_line(y, row_out, &self.vram_low, s_tiles, pal, lut);
+            render_fix_on_line(y, row_out, &self.vram_low, s_tiles, pal_rgba);
+        }
+    }
+}
+
+/// Blit one sprite scanline row from pre-packed 4bpp `(left_packed, right_packed)` words.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn draw_sprite_row<T: SpriteTiles>(
+    row_px: &mut [[u8; 4]],
+    vram_low: &[u16; 0x8000],
+    scb1_off: usize,
+    tile_row: usize,
+    sx: i32,
+    h_shrink: u8,
+    auto_anim_disable: bool,
+    auto_anim_counter: u8,
+    c_tiles: &T,
+    total_tiles: usize,
+    pal_rgba: &[[u8; 4]; 0x1000],
+) {
+    let word0 = vram_low[scb1_off];
+    let word1 = vram_low[scb1_off + 1];
+
+    let mut tile_num = usize::from(word0) | (usize::from((word1 >> 4) & 0x0F) << 16);
+    if !auto_anim_disable {
+        if word1 & 0x0008 != 0 {
+            tile_num = (tile_num & !7) | usize::from(auto_anim_counter & 7);
+        } else if word1 & 0x0004 != 0 {
+            tile_num = (tile_num & !3) | usize::from(auto_anim_counter & 3);
+        }
+    }
+    if tile_num >= total_tiles {
+        tile_num %= total_tiles;
+    }
+
+    let v_flip = (word1 & 0x0002) != 0;
+    let row = if v_flip { 15 - tile_row } else { tile_row };
+    let (left_packed, right_packed) = c_tiles.row_packed(tile_num, row);
+    if (left_packed | right_packed) == 0 {
+        return;
+    }
+
+    let palette_base = usize::from(word1 >> 8) * 16;
+    let pal_slice = &pal_rgba[palette_base..palette_base + 16];
+    let h_flip = (word1 & 0x0001) != 0;
+
+    // Fast path for unshrunk full-width sprites fully inside the 320px scanline.
+    if h_shrink == 15 && sx >= 0 && sx + 16 <= SCREEN_WIDTH as i32 {
+        let dst = &mut row_px[sx as usize..sx as usize + 16];
+        if !h_flip {
+            if left_packed != 0 {
+                let opaque =
+                    ((left_packed | (left_packed >> 1) | (left_packed >> 2) | (left_packed >> 3))
+                        & 0x1111_1111)
+                        == 0x1111_1111;
+                if opaque {
+                    dst[0] = pal_slice[(left_packed & 0xF) as usize];
+                    dst[1] = pal_slice[((left_packed >> 4) & 0xF) as usize];
+                    dst[2] = pal_slice[((left_packed >> 8) & 0xF) as usize];
+                    dst[3] = pal_slice[((left_packed >> 12) & 0xF) as usize];
+                    dst[4] = pal_slice[((left_packed >> 16) & 0xF) as usize];
+                    dst[5] = pal_slice[((left_packed >> 20) & 0xF) as usize];
+                    dst[6] = pal_slice[((left_packed >> 24) & 0xF) as usize];
+                    dst[7] = pal_slice[(left_packed >> 28) as usize];
+                } else {
+                    let mut p = left_packed;
+                    for px in &mut dst[0..8] {
+                        let ci = (p & 0xF) as usize;
+                        if ci != 0 {
+                            *px = pal_slice[ci];
+                        }
+                        p >>= 4;
+                    }
+                }
+            }
+            if right_packed != 0 {
+                let opaque = ((right_packed
+                    | (right_packed >> 1)
+                    | (right_packed >> 2)
+                    | (right_packed >> 3))
+                    & 0x1111_1111)
+                    == 0x1111_1111;
+                if opaque {
+                    dst[8] = pal_slice[(right_packed & 0xF) as usize];
+                    dst[9] = pal_slice[((right_packed >> 4) & 0xF) as usize];
+                    dst[10] = pal_slice[((right_packed >> 8) & 0xF) as usize];
+                    dst[11] = pal_slice[((right_packed >> 12) & 0xF) as usize];
+                    dst[12] = pal_slice[((right_packed >> 16) & 0xF) as usize];
+                    dst[13] = pal_slice[((right_packed >> 20) & 0xF) as usize];
+                    dst[14] = pal_slice[((right_packed >> 24) & 0xF) as usize];
+                    dst[15] = pal_slice[(right_packed >> 28) as usize];
+                } else {
+                    let mut p = right_packed;
+                    for px in &mut dst[8..16] {
+                        let ci = (p & 0xF) as usize;
+                        if ci != 0 {
+                            *px = pal_slice[ci];
+                        }
+                        p >>= 4;
+                    }
+                }
+            }
+        } else {
+            if right_packed != 0 {
+                let opaque = ((right_packed
+                    | (right_packed >> 1)
+                    | (right_packed >> 2)
+                    | (right_packed >> 3))
+                    & 0x1111_1111)
+                    == 0x1111_1111;
+                if opaque {
+                    dst[7] = pal_slice[(right_packed & 0xF) as usize];
+                    dst[6] = pal_slice[((right_packed >> 4) & 0xF) as usize];
+                    dst[5] = pal_slice[((right_packed >> 8) & 0xF) as usize];
+                    dst[4] = pal_slice[((right_packed >> 12) & 0xF) as usize];
+                    dst[3] = pal_slice[((right_packed >> 16) & 0xF) as usize];
+                    dst[2] = pal_slice[((right_packed >> 20) & 0xF) as usize];
+                    dst[1] = pal_slice[((right_packed >> 24) & 0xF) as usize];
+                    dst[0] = pal_slice[(right_packed >> 28) as usize];
+                } else {
+                    let mut p = right_packed;
+                    for px in dst[0..8].iter_mut().rev() {
+                        let ci = (p & 0xF) as usize;
+                        if ci != 0 {
+                            *px = pal_slice[ci];
+                        }
+                        p >>= 4;
+                    }
+                }
+            }
+            if left_packed != 0 {
+                let opaque =
+                    ((left_packed | (left_packed >> 1) | (left_packed >> 2) | (left_packed >> 3))
+                        & 0x1111_1111)
+                        == 0x1111_1111;
+                if opaque {
+                    dst[15] = pal_slice[(left_packed & 0xF) as usize];
+                    dst[14] = pal_slice[((left_packed >> 4) & 0xF) as usize];
+                    dst[13] = pal_slice[((left_packed >> 8) & 0xF) as usize];
+                    dst[12] = pal_slice[((left_packed >> 12) & 0xF) as usize];
+                    dst[11] = pal_slice[((left_packed >> 16) & 0xF) as usize];
+                    dst[10] = pal_slice[((left_packed >> 20) & 0xF) as usize];
+                    dst[9] = pal_slice[((left_packed >> 24) & 0xF) as usize];
+                    dst[8] = pal_slice[(left_packed >> 28) as usize];
+                } else {
+                    let mut p = left_packed;
+                    for px in dst[8..16].iter_mut().rev() {
+                        let ci = (p & 0xF) as usize;
+                        if ci != 0 {
+                            *px = pal_slice[ci];
+                        }
+                        p >>= 4;
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    let width = usize::from(h_shrink) + 1;
+    let cols = &H_SHRINK_COLS[usize::from(h_shrink)];
+    for (dx, &raw_col) in cols.iter().take(width).enumerate() {
+        let px_x = sx + dx as i32;
+        if px_x < 0 || px_x >= SCREEN_WIDTH as i32 {
+            continue;
+        }
+        let col = if h_flip { 15 - usize::from(raw_col) } else { usize::from(raw_col) };
+        let color_idx = if col < 8 {
+            ((left_packed >> (col * 4)) & 0xF) as usize
+        } else {
+            ((right_packed >> ((col - 8) * 4)) & 0xF) as usize
+        };
+        if color_idx != 0 {
+            row_px[px_x as usize] = pal_slice[color_idx];
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_sprites_on_line(
+fn render_cached_sprites_on_line<T: SpriteTiles>(
+    row_out: &mut [u8],
+    vram_low: &[u16; 0x8000],
+    sprites: &[LineSprite],
+    auto_anim_disable: bool,
+    auto_anim_counter: u8,
+    c_tiles: &T,
+    total_tiles: usize,
+    pal_rgba: &[[u8; 4]; 0x1000],
+) {
+    let row_px = row_out.as_chunks_mut::<4>().0;
+    for spr in sprites {
+        draw_sprite_row(
+            row_px,
+            vram_low,
+            usize::from(spr.scb1_off),
+            usize::from(spr.tile_row),
+            i32::from(spr.sx),
+            spr.h_shrink,
+            auto_anim_disable,
+            auto_anim_counter,
+            c_tiles,
+            total_tiles,
+            pal_rgba,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_sprites_on_line<T: SpriteTiles>(
     y: usize,
     row_out: &mut [u8],
     vram_low: &[u16; 0x8000],
-    vram_high: &[u16; 0x0800],
+    active_sprites: &[SpriteHeader],
     l0_table: &[u8; 65536],
     auto_anim_disable: bool,
     auto_anim_counter: u8,
-    c_tiles: &[u8],
-    pal: &[u16; 0x1000],
-    lut: &[[u8; 4]; 65536],
+    c_tiles: &T,
+    total_tiles: usize,
+    pal_rgba: &[[u8; 4]; 0x1000],
 ) {
-    let total_tiles = c_tiles.len() / 128;
-    if total_tiles == 0 {
-        return;
-    }
     // Scanline in the 256-line coordinate space starting at $100: visible y=0 is line 16.
     let y_in_256 = (y + 16) as u16;
 
-    let mut prev_x: i32 = 0;
-    let mut prev_y_pos: u16 = 0;
-    let mut prev_v_shrink: u8 = 0xFF;
-    let mut prev_h_shrink: u8 = 0x0F;
-    let mut prev_height: u8 = 0;
+    let row_px = row_out.as_chunks_mut::<4>().0;
     let mut active_count: usize = 0;
 
-    for s in 0..MAX_SPRITES {
-        let scb2 = vram_high[s];
-        let scb3 = vram_high[0x200 + s];
-        let scb4 = vram_high[0x400 + s];
-
-        let sticky = (scb3 & 0x0040) != 0;
-        let h_shrink = ((scb2 >> 8) & 0x0F) as u8;
-        let (x_pos, y_pos, v_shrink, height) = if sticky {
-            // Sticky sprite chains horizontally to the right of the previous sprite.
-            let x = (prev_x + i32::from(prev_h_shrink) + 1) & 0x1FF;
-            (x, prev_y_pos, prev_v_shrink, prev_height)
-        } else {
-            let x = i32::from((scb4 >> 7) & 0x1FF);
-            let yp = (scb3 >> 7) & 0x1FF;
-            let vs = (scb2 & 0xFF) as u8;
-            let h = (scb3 & 0x3F) as u8;
-            (x, yp, vs, h)
-        };
-
-        prev_x = x_pos;
-        prev_y_pos = y_pos;
-        prev_v_shrink = v_shrink;
-        prev_h_shrink = h_shrink;
-        prev_height = height;
-
-        if height == 0 {
-            continue;
-        }
-
+    for spr in active_sprites {
         // Sprite-relative scanline (0..511): (y_in_256 + (496 - Y)) & 0x1FF.
-        let sprite_line = y_in_256.wrapping_add(y_pos) & 0x1FF;
+        let sprite_line = y_in_256.wrapping_add(spr.y_pos) & 0x1FF;
 
-        // Resolve tile index (0..31) and row within tile (0..15) via generated L0 table.
-        let (tile_slot, tile_row) = if height >= 33 {
+        // Resolve tile index (0..31) and row within tile (0..15).
+        // When `v_shrink == 0xFF` (no vertical shrinking, the common case), L0 is the
+        // identity mapping across all 512 lines, avoiding the 64 KiB `l0_table` lookup.
+        let (tile_slot, tile_row) = if spr.v_shrink == 0xFF {
+            let slot = usize::from(sprite_line >> 4);
+            if spr.height < 33 && slot >= usize::from(spr.height) {
+                continue;
+            }
+            (slot, usize::from(sprite_line & 0xF))
+        } else if spr.height >= 33 {
             // Full-height wrapping mode (512-line continuous sprite).
             if sprite_line < 256 {
-                let b = l0_table[usize::from(v_shrink) * 256 + usize::from(sprite_line)];
+                let b = l0_table[usize::from(spr.v_shrink) * 256 + usize::from(sprite_line)];
                 (usize::from(b >> 4), usize::from(b & 0xF))
             } else {
                 let inv = 511 - usize::from(sprite_line);
-                let b = l0_table[usize::from(v_shrink) * 256 + inv];
+                let b = l0_table[usize::from(spr.v_shrink) * 256 + inv];
                 (usize::from((b >> 4) ^ 31), usize::from((b & 0xF) ^ 15))
             }
         } else {
             // Clipped height mode (1..=32 tiles).
             let (slot, row) = if sprite_line < 256 {
-                if usize::from(sprite_line) > usize::from(v_shrink) {
+                if usize::from(sprite_line) > usize::from(spr.v_shrink) {
                     continue;
                 }
-                let b = l0_table[usize::from(v_shrink) * 256 + usize::from(sprite_line)];
+                let b = l0_table[usize::from(spr.v_shrink) * 256 + usize::from(sprite_line)];
                 (usize::from(b >> 4), usize::from(b & 0xF))
             } else {
                 let inv = 511 - usize::from(sprite_line);
-                if inv > usize::from(v_shrink) {
+                if inv > usize::from(spr.v_shrink) {
                     continue;
                 }
-                let b = l0_table[usize::from(v_shrink) * 256 + inv];
+                let b = l0_table[usize::from(spr.v_shrink) * 256 + inv];
                 (usize::from((b >> 4) ^ 31), usize::from((b & 0xF) ^ 15))
             };
-            if slot >= usize::from(height) {
+            if slot >= usize::from(spr.height) {
                 continue;
             }
             (slot, row)
         };
 
-        // Hardware limit: 96 active sprites per scanline.
+        // Hardware limit: 96 active sprites per scanline (counted even if off-screen in X).
         active_count += 1;
         if active_count > MAX_SPRITES_PER_LINE {
             break;
         }
 
-        // Wrap X into signed range (-16..=495) so sprites partially off the left edge draw.
-        let sx = if x_pos >= 0x1F0 { x_pos - 0x200 } else { x_pos };
-        let width = usize::from(h_shrink) + 1;
-        if sx + width as i32 <= 0 || sx >= SCREEN_WIDTH as i32 {
+        if !spr.x_visible {
             continue;
         }
 
-        // Fetch tile entry from SCB1 (`s * 64 + tile_slot * 2`).
-        let scb1_off = s * 64 + tile_slot * 2;
-        let word0 = vram_low[scb1_off];
-        let word1 = vram_low[scb1_off + 1];
-
-        let mut tile_num = usize::from(word0) | (usize::from((word1 >> 4) & 0x0F) << 16);
-        if !auto_anim_disable {
-            if word1 & 0x0008 != 0 {
-                tile_num = (tile_num & !7) | usize::from(auto_anim_counter & 7);
-            } else if word1 & 0x0004 != 0 {
-                tile_num = (tile_num & !3) | usize::from(auto_anim_counter & 3);
-            }
-        }
-        tile_num %= total_tiles;
-
-        let palette_base = usize::from(word1 >> 8) * 16;
-        let h_flip = (word1 & 0x0001) != 0;
-        let v_flip = (word1 & 0x0002) != 0;
-        let row = if v_flip { 15 - tile_row } else { tile_row };
-
-        // Decode the 16-pixel row from C-ROM/RAM (left half at +64, right half at +0).
-        let tile_base = tile_num * 128;
-        let left_off = tile_base + 64 + row * 4;
-        let right_off = tile_base + row * 4;
-
-        let lp0 = c_tiles[left_off];
-        let lp1 = c_tiles[left_off + 1];
-        let lp2 = c_tiles[left_off + 2];
-        let lp3 = c_tiles[left_off + 3];
-        let rp0 = c_tiles[right_off];
-        let rp1 = c_tiles[right_off + 1];
-        let rp2 = c_tiles[right_off + 2];
-        let rp3 = c_tiles[right_off + 3];
-
-        let cols = &H_SHRINK_COLS[usize::from(h_shrink)];
-        for (dx, &raw_col) in cols.iter().take(width).enumerate() {
-            let px_x = sx + dx as i32;
-            if px_x < 0 || px_x >= SCREEN_WIDTH as i32 {
-                continue;
-            }
-            let col = if h_flip { 15 - usize::from(raw_col) } else { usize::from(raw_col) };
-            let color_idx = if col < 8 {
-                let bit = col;
-                ((lp0 >> bit) & 1)
-                    | (((lp1 >> bit) & 1) << 1)
-                    | (((lp2 >> bit) & 1) << 2)
-                    | (((lp3 >> bit) & 1) << 3)
-            } else {
-                let bit = col - 8;
-                ((rp0 >> bit) & 1)
-                    | (((rp1 >> bit) & 1) << 1)
-                    | (((rp2 >> bit) & 1) << 2)
-                    | (((rp3 >> bit) & 1) << 3)
-            };
-            if color_idx == 0 {
-                continue;
-            }
-            let rgba = lut[usize::from(pal[palette_base + usize::from(color_idx)])];
-            let out_off = (px_x as usize) * 4;
-            row_out[out_off..out_off + 4].copy_from_slice(&rgba);
-        }
+        let scb1_off = usize::from(spr.index) * 64 + tile_slot * 2;
+        draw_sprite_row(
+            row_px,
+            vram_low,
+            scb1_off,
+            tile_row,
+            i32::from(spr.sx),
+            spr.h_shrink,
+            auto_anim_disable,
+            auto_anim_counter,
+            c_tiles,
+            total_tiles,
+            pal_rgba,
+        );
     }
 }
 
@@ -566,42 +1085,45 @@ fn render_fix_on_line(
     row_out: &mut [u8],
     vram_low: &[u16; 0x8000],
     s_tiles: &[u8],
-    pal: &[u16; 0x1000],
-    lut: &[[u8; 4]; 65536],
+    pal_rgba: &[[u8; 4]; 0x1000],
 ) {
     let total_tiles = s_tiles.len() / 32;
     if total_tiles == 0 {
         return;
     }
+    let row_px = row_out.as_chunks_mut::<4>().0;
     // Visible fix rows are rows 2..30 (top 2 rows = 16px top border).
     let tile_y = (y >> 3) + 2;
     let py = y & 7;
 
     // Column-pair byte offsets in a 32-byte Neo Geo fix tile:
     // bytes 16..24 = cols 0..1, 24..32 = cols 2..3, 0..8 = cols 4..5, 8..16 = cols 6..7.
-    const COL_OFFSETS: [usize; 4] = [16, 24, 0, 8];
-
     for tile_x in 0..40usize {
         // Fix map at $7000 is stored column-major: 40 columns × 32 rows.
         let entry = vram_low[0x7000 + tile_x * 32 + tile_y];
-        let tile_num = usize::from(entry & 0x0FFF) % total_tiles;
+        let mut tile_num = usize::from(entry & 0x0FFF);
+        if tile_num >= total_tiles {
+            tile_num %= total_tiles;
+        }
+        let base = tile_num * 32 + py;
+        let bytes = [s_tiles[base + 16], s_tiles[base + 24], s_tiles[base], s_tiles[base + 8]];
+        if (bytes[0] | bytes[1] | bytes[2] | bytes[3]) == 0 {
+            continue;
+        }
         let palette_base = usize::from(entry >> 12) * 16;
-        let base = tile_num * 32;
-
-        let out_x0 = tile_x * 8;
-        for (pair, &col_off) in COL_OFFSETS.iter().enumerate() {
-            let byte = s_tiles[base + col_off + py];
-            let left = byte & 0x0F;
-            let right = byte >> 4;
+        let pal_slice = &pal_rgba[palette_base..palette_base + 16];
+        let dst = &mut row_px[tile_x * 8..tile_x * 8 + 8];
+        for (pair, &byte) in bytes.iter().enumerate() {
+            if byte == 0 {
+                continue;
+            }
+            let left = usize::from(byte & 0x0F);
+            let right = usize::from(byte >> 4);
             if left != 0 {
-                let rgba = lut[usize::from(pal[palette_base + usize::from(left)])];
-                let off = (out_x0 + pair * 2) * 4;
-                row_out[off..off + 4].copy_from_slice(&rgba);
+                dst[pair * 2] = pal_slice[left];
             }
             if right != 0 {
-                let rgba = lut[usize::from(pal[palette_base + usize::from(right)])];
-                let off = (out_x0 + pair * 2 + 1) * 4;
-                row_out[off..off + 4].copy_from_slice(&rgba);
+                dst[pair * 2 + 1] = pal_slice[right];
             }
         }
     }

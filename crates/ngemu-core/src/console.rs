@@ -561,8 +561,40 @@ impl Console {
     /// Run one full frame with optional video/audio synthesis (for fast headless sweeps).
     pub fn step_frame_opts(&mut self, pads: [Pad; 2], render_video: bool, render_audio: bool) {
         let frame_end = self.begin_frame(pads);
+        let custom_bios = self.custom_bios;
+
         while self.m68k.cycles() < frame_end {
-            self.step_m68k(render_video, render_audio);
+            let line_end = self.next_line_cycle.min(frame_end);
+            let mut cpu = std::mem::take(&mut self.m68k);
+            while cpu.cycles() < line_end {
+                if !custom_bios && (0x00C0_0000..0x00C8_0000).contains(&cpu.pc) {
+                    let op = self.peek_word_68k(cpu.pc);
+                    if op == 0x4E4F {
+                        cpu.pc = cpu.pc.wrapping_add(2);
+                        self.m68k = cpu;
+                        self.handle_builtin_bios_service();
+                        self.m68k.set_cycles(self.m68k.cycles() + 34);
+                        cpu = std::mem::take(&mut self.m68k);
+                        if cpu.cycles() >= frame_end {
+                            break;
+                        }
+                        continue;
+                    }
+                    let mut bus = M68kView { console: self };
+                    cpu.step(&mut bus);
+                } else {
+                    let mut bus = M68kView { console: self };
+                    cpu.run_while(&mut bus, line_end, |c| {
+                        custom_bios || !(0x00C0_0000..0x00C8_0000).contains(&c.pc)
+                    });
+                }
+            }
+            self.m68k = cpu;
+
+            while self.m68k.cycles() >= self.next_line_cycle {
+                self.finish_scanline(render_video, render_audio);
+                self.next_line_cycle += M68K_CYCLES_PER_LINE;
+            }
         }
         self.end_frame();
     }
@@ -594,14 +626,11 @@ impl Console {
                     } else {
                         &cart.s_rom
                     };
-                    self.lspc.step_scanline(&cart.c_rom, s_tiles);
+                    self.lspc.step_scanline_packed(&cart.c_tiles, s_tiles);
                 }
                 Media::Cd(cd) => {
-                    let s_tiles: &[u8] = if cd.fix_ram.iter().any(|&b| b != 0) {
-                        &cd.fix_ram
-                    } else {
-                        &self.sfix_rom
-                    };
+                    let s_tiles: &[u8] =
+                        if cd.fix_ram_nonempty { &cd.fix_ram } else { &self.sfix_rom };
                     self.lspc.step_scanline(&cd.spr_ram, s_tiles);
                 }
                 Media::None => {
@@ -623,25 +652,64 @@ impl Console {
         self.ym_cycle_rem %= 216;
 
         if render_audio {
-            let step_ratio = f64::from(AUDIO_SAMPLE_RATE) / NATIVE_SAMPLE_RATE;
-            for _ in 0..fm_samples {
-                let (yl, yr) = match &self.media {
-                    Media::Cart(cart) => self.ym.step_sample(&cart.v_rom_a, &cart.v_rom_b),
-                    Media::Cd(cd) => self.ym.step_sample(&cd.pcm_ram, &[]),
-                    Media::None => self.ym.step_sample(&[], &[]),
-                };
-                self.audio_phase += step_ratio;
-                if self.audio_phase >= 1.0 {
-                    self.audio_phase -= 1.0;
-                    let (cl, cr) = match &mut self.media {
-                        Media::Cd(cd) => cd.next_cdda_sample(),
-                        _ => (0, 0),
-                    };
-                    let ml = (i32::from(yl) + i32::from(cl)).clamp(-32768, 32767) as i16;
-                    let mr = (i32::from(yr) + i32::from(cr)).clamp(-32768, 32767) as i16;
-                    self.audio_out.push(ml);
-                    self.audio_out.push(mr);
+            const STEP_RATIO: f64 = (AUDIO_SAMPLE_RATE as f64) / NATIVE_SAMPLE_RATE;
+            let mut ssg_clocks: u32 = 0;
+            match &mut self.media {
+                Media::Cart(cart) => {
+                    let v_rom_a = &cart.v_rom_a;
+                    let v_rom_b = &cart.v_rom_b;
+                    for _ in 0..fm_samples {
+                        self.audio_phase += STEP_RATIO;
+                        ssg_clocks += 36;
+                        if self.audio_phase >= 1.0 {
+                            self.audio_phase -= 1.0;
+                            let (yl, yr) =
+                                self.ym.step_sample_opts(v_rom_a, v_rom_b, true, ssg_clocks);
+                            ssg_clocks = 0;
+                            self.audio_out.push(yl);
+                            self.audio_out.push(yr);
+                        } else {
+                            let _ = self.ym.step_sample_opts(v_rom_a, v_rom_b, false, 0);
+                        }
+                    }
                 }
+                Media::Cd(cd) => {
+                    for _ in 0..fm_samples {
+                        self.audio_phase += STEP_RATIO;
+                        ssg_clocks += 36;
+                        if self.audio_phase >= 1.0 {
+                            self.audio_phase -= 1.0;
+                            let (yl, yr) =
+                                self.ym.step_sample_opts(&cd.pcm_ram, &[], true, ssg_clocks);
+                            ssg_clocks = 0;
+                            let (cl, cr) = cd.next_cdda_sample();
+                            let ml = (i32::from(yl) + i32::from(cl)).clamp(-32768, 32767) as i16;
+                            let mr = (i32::from(yr) + i32::from(cr)).clamp(-32768, 32767) as i16;
+                            self.audio_out.push(ml);
+                            self.audio_out.push(mr);
+                        } else {
+                            let _ = self.ym.step_sample_opts(&cd.pcm_ram, &[], false, 0);
+                        }
+                    }
+                }
+                Media::None => {
+                    for _ in 0..fm_samples {
+                        self.audio_phase += STEP_RATIO;
+                        ssg_clocks += 36;
+                        if self.audio_phase >= 1.0 {
+                            self.audio_phase -= 1.0;
+                            let (yl, yr) = self.ym.step_sample_opts(&[], &[], true, ssg_clocks);
+                            ssg_clocks = 0;
+                            self.audio_out.push(yl);
+                            self.audio_out.push(yr);
+                        } else {
+                            let _ = self.ym.step_sample_opts(&[], &[], false, 0);
+                        }
+                    }
+                }
+            }
+            if ssg_clocks > 0 {
+                self.ym.ssg.clock_many(ssg_clocks);
             }
         } else {
             self.ym.step_timers_only(fm_samples);
@@ -712,7 +780,11 @@ impl Console {
                         1 => {
                             let end = (off + data.len()).min(cd.fix_ram.len());
                             if off < end {
-                                cd.fix_ram[off..end].copy_from_slice(&data[..end - off]);
+                                let slice = &data[..end - off];
+                                cd.fix_ram[off..end].copy_from_slice(slice);
+                                if !cd.fix_ram_nonempty && slice.iter().any(|&b| b != 0) {
+                                    cd.fix_ram_nonempty = true;
+                                }
                             }
                         }
                         2 => cd.write_spr_bytes(bank, dst, &data),
@@ -1165,6 +1237,7 @@ impl Console {
                     if trigger {
                         let bank = usize::from(self.lspc.palette_bank & 1);
                         cd.run_dma(&mut *self.work_ram, &mut self.lspc.palette_ram[bank]);
+                        self.lspc.rebuild_palette_cache_bank(bank);
                     }
                 }
             }
@@ -1217,23 +1290,20 @@ struct M68kView<'a> {
     console: &'a mut Console,
 }
 
-impl M68kBus for M68kView<'_> {
-    fn read_byte(&mut self, addr: u32, _at: u64) -> u8 {
-        let a = addr & 0x00FF_FFFF;
+impl M68kView<'_> {
+    #[cold]
+    #[inline(never)]
+    fn read_byte_slow(&mut self, a: u32) -> u8 {
         match a {
             0x000000..=0x00007F if self.console.bios_vectors => self.console.read_bios_byte(a),
-            0x000000..=0x0FFFFF => match &self.console.media {
+            0x000000..=0x00007F => match &self.console.media {
                 Media::Cd(cd) => cd.prg_ram[a as usize],
                 Media::Cart(cart) => cart.read_p_fixed_byte(a),
                 Media::None => 0xFF,
             },
-            0x100000..=0x1FFFFF => match &self.console.media {
-                Media::Cd(cd) => cd.prg_ram[a as usize],
-                _ => self.console.work_ram[(a as usize) & 0xFFFF],
-            },
-            0x200000..=0x2FFFFF => match &self.console.media {
+            0x2FE000..=0x2FFFFF => match &self.console.media {
                 Media::Cart(cart) => {
-                    if cart.board == Board::Pvc && a >= 0x2FE000 {
+                    if cart.board == Board::Pvc {
                         self.console.pvc.read_byte((a & 0x1FFF) as usize)
                     } else {
                         cart.read_p_bank_byte(self.console.p_bank_offset, a & 0xF_FFFF)
@@ -1309,11 +1379,12 @@ impl M68kBus for M68kView<'_> {
         }
     }
 
-    fn read_word(&mut self, addr: u32, at: u64) -> u16 {
-        let a = addr & 0x00FF_FFFE;
+    #[cold]
+    #[inline(never)]
+    fn read_word_slow(&mut self, a: u32, at: u64) -> u16 {
         match a {
             0x000000..=0x00007F if self.console.bios_vectors => self.console.read_bios_word(a),
-            0x000000..=0x0FFFFF => match &self.console.media {
+            0x000000..=0x00007F => match &self.console.media {
                 Media::Cd(cd) => {
                     let o = a as usize;
                     u16::from_be_bytes([cd.prg_ram[o], cd.prg_ram[o + 1]])
@@ -1321,19 +1392,9 @@ impl M68kBus for M68kView<'_> {
                 Media::Cart(cart) => cart.read_p_fixed_word(a),
                 Media::None => 0xFFFF,
             },
-            0x100000..=0x1FFFFF => match &self.console.media {
-                Media::Cd(cd) => {
-                    let o = a as usize;
-                    u16::from_be_bytes([cd.prg_ram[o], cd.prg_ram[o + 1]])
-                }
-                _ => {
-                    let o = (a as usize) & 0xFFFE;
-                    u16::from_be_bytes([self.console.work_ram[o], self.console.work_ram[o + 1]])
-                }
-            },
-            0x200000..=0x2FFFFF => match &self.console.media {
+            0x2FE000..=0x2FFFFF => match &self.console.media {
                 Media::Cart(cart) => {
-                    if cart.board == Board::Pvc && a >= 0x2FE000 {
+                    if cart.board == Board::Pvc {
                         self.console.pvc.read_word((a & 0x1FFE) as usize)
                     } else {
                         cart.read_p_bank_word(self.console.p_bank_offset, a & 0xF_FFFE)
@@ -1357,32 +1418,17 @@ impl M68kBus for M68kView<'_> {
         }
     }
 
-    fn fetch_word(&mut self, addr: u32, at: u64) -> u16 {
-        let a = addr & 0x00FF_FFFE;
-        if (0xC00000..=0xCFFFFF).contains(&a) {
-            let off = a - 0xC00000;
-            let hi = self.console.read_bios_byte_raw(off);
-            let lo = self.console.read_bios_byte_raw(off.wrapping_add(1));
-            u16::from_be_bytes([hi, lo])
-        } else {
-            self.read_word(a, at)
-        }
-    }
-
-    fn write_byte(&mut self, addr: u32, val: u8, _at: u64) {
-        let a = addr & 0x00FF_FFFF;
+    #[cold]
+    #[inline(never)]
+    fn write_byte_slow(&mut self, a: u32, val: u8) {
         match a {
-            0x000000..=0x1FFFFF => match &mut self.console.media {
-                Media::Cd(cd) => {
-                    if a >= 0x80 || !self.console.bios_vectors {
-                        cd.prg_ram[a as usize] = val;
-                    }
+            0x000000..=0x0FFFFF => {
+                if let Media::Cd(cd) = &mut self.console.media
+                    && (a >= 0x80 || !self.console.bios_vectors)
+                {
+                    cd.prg_ram[a as usize] = val;
                 }
-                _ if a >= 0x100000 => {
-                    self.console.work_ram[(a as usize) & 0xFFFF] = val;
-                }
-                _ => {}
-            },
+            }
             0x200000..=0x2FFFFF => {
                 if let Media::Cart(cart) = &self.console.media {
                     if cart.board == Board::Pvc && a >= 0x2FE000 {
@@ -1462,25 +1508,19 @@ impl M68kBus for M68kView<'_> {
         }
     }
 
-    fn write_word(&mut self, addr: u32, val: u16, at: u64) {
-        let a = addr & 0x00FF_FFFE;
+    #[cold]
+    #[inline(never)]
+    fn write_word_slow(&mut self, a: u32, val: u16, at: u64) {
         match a {
-            0x000000..=0x1FFFFF => match &mut self.console.media {
-                Media::Cd(cd) => {
-                    if a >= 0x80 || !self.console.bios_vectors {
-                        let [hi, lo] = val.to_be_bytes();
-                        cd.prg_ram[a as usize] = hi;
-                        cd.prg_ram[a as usize + 1] = lo;
-                    }
-                }
-                _ if a >= 0x100000 => {
-                    let o = (a as usize) & 0xFFFE;
+            0x000000..=0x0FFFFF => {
+                if let Media::Cd(cd) = &mut self.console.media
+                    && (a >= 0x80 || !self.console.bios_vectors)
+                {
                     let [hi, lo] = val.to_be_bytes();
-                    self.console.work_ram[o] = hi;
-                    self.console.work_ram[o + 1] = lo;
+                    cd.prg_ram[a as usize] = hi;
+                    cd.prg_ram[a as usize + 1] = lo;
                 }
-                _ => {}
-            },
+            }
             0x200000..=0x2FFFFF => {
                 if let Media::Cart(cart) = &self.console.media {
                     if cart.board == Board::Pvc && a >= 0x2FE000 {
@@ -1521,7 +1561,122 @@ impl M68kBus for M68kView<'_> {
             }
         }
     }
+}
 
+impl M68kBus for M68kView<'_> {
+    #[inline(always)]
+    fn read_byte(&mut self, addr: u32, _at: u64) -> u8 {
+        let a = addr & 0x00FF_FFFF;
+        if (0x000080..0x2FE000).contains(&a) {
+            if a < 0x100000 {
+                return match &self.console.media {
+                    Media::Cart(cart) => cart.read_p_fixed_byte(a),
+                    Media::Cd(cd) => cd.prg_ram[a as usize],
+                    Media::None => 0xFF,
+                };
+            }
+            if a < 0x200000 {
+                return match &self.console.media {
+                    Media::Cd(cd) => cd.prg_ram[a as usize],
+                    _ => self.console.work_ram[(a as usize) & 0xFFFF],
+                };
+            }
+            return match &self.console.media {
+                Media::Cart(cart) => {
+                    cart.read_p_bank_byte(self.console.p_bank_offset, a & 0xF_FFFF)
+                }
+                _ => 0xFF,
+            };
+        }
+        self.read_byte_slow(a)
+    }
+
+    #[inline(always)]
+    fn read_word(&mut self, addr: u32, at: u64) -> u16 {
+        let a = addr & 0x00FF_FFFE;
+        if (0x000080..0x2FE000).contains(&a) {
+            if a < 0x100000 {
+                return match &self.console.media {
+                    Media::Cart(cart) => cart.read_p_fixed_word(a),
+                    Media::Cd(cd) => {
+                        let o = a as usize;
+                        u16::from_be_bytes([cd.prg_ram[o], cd.prg_ram[o + 1]])
+                    }
+                    Media::None => 0xFFFF,
+                };
+            }
+            if a < 0x200000 {
+                return match &self.console.media {
+                    Media::Cd(cd) => {
+                        let o = a as usize;
+                        u16::from_be_bytes([cd.prg_ram[o], cd.prg_ram[o + 1]])
+                    }
+                    _ => {
+                        let o = (a as usize) & 0xFFFE;
+                        u16::from_be_bytes([self.console.work_ram[o], self.console.work_ram[o + 1]])
+                    }
+                };
+            }
+            return match &self.console.media {
+                Media::Cart(cart) => {
+                    cart.read_p_bank_word(self.console.p_bank_offset, a & 0xF_FFFE)
+                }
+                _ => 0xFFFF,
+            };
+        }
+        self.read_word_slow(a, at)
+    }
+
+    #[inline(always)]
+    fn fetch_word(&mut self, addr: u32, at: u64) -> u16 {
+        let a = addr & 0x00FF_FFFE;
+        if a < 0x30_0000 {
+            self.read_word(a, at)
+        } else if (0xC00000..=0xCFFFFF).contains(&a) {
+            let off = a - 0xC00000;
+            let hi = self.console.read_bios_byte_raw(off);
+            let lo = self.console.read_bios_byte_raw(off.wrapping_add(1));
+            u16::from_be_bytes([hi, lo])
+        } else {
+            self.read_word_slow(a, at)
+        }
+    }
+
+    #[inline(always)]
+    fn write_byte(&mut self, addr: u32, val: u8, _at: u64) {
+        let a = addr & 0x00FF_FFFF;
+        if (0x100000..0x200000).contains(&a) {
+            match &mut self.console.media {
+                Media::Cd(cd) => cd.prg_ram[a as usize] = val,
+                _ => self.console.work_ram[(a as usize) & 0xFFFF] = val,
+            }
+            return;
+        }
+        self.write_byte_slow(a, val);
+    }
+
+    #[inline(always)]
+    fn write_word(&mut self, addr: u32, val: u16, at: u64) {
+        let a = addr & 0x00FF_FFFE;
+        if (0x100000..0x200000).contains(&a) {
+            let [hi, lo] = val.to_be_bytes();
+            match &mut self.console.media {
+                Media::Cd(cd) => {
+                    cd.prg_ram[a as usize] = hi;
+                    cd.prg_ram[a as usize + 1] = lo;
+                }
+                _ => {
+                    let o = (a as usize) & 0xFFFE;
+                    self.console.work_ram[o] = hi;
+                    self.console.work_ram[o + 1] = lo;
+                }
+            }
+            return;
+        }
+        self.write_word_slow(a, val, at);
+    }
+
+    #[inline(always)]
     fn ipl(&mut self, _at: u64) -> u8 {
         if self.console.is_cd() {
             // Neo Geo CD (NEO-GRC vectored IRQ controller):
@@ -1578,8 +1733,14 @@ impl M68kBus for M68kView<'_> {
         }
     }
 
+    #[inline(always)]
     fn next_interrupt(&mut self, at: u64) -> u64 {
         if self.ipl(at) != 0 { at } else { self.console.next_line_cycle }
+    }
+
+    #[inline(always)]
+    fn write_may_affect_ipl(&self, addr: u32) -> bool {
+        (0x3C_0000..0x40_0000).contains(&addr) || addr >= 0xFF_0000
     }
 }
 
@@ -1589,6 +1750,12 @@ struct Z80View<'a> {
 }
 
 impl Z80Bus for Z80View<'_> {
+    #[inline(always)]
+    fn fetch(&mut self, addr: u16, at: u64) -> u8 {
+        self.read(addr, at)
+    }
+
+    #[inline(always)]
     fn read(&mut self, addr: u16, _at: u64) -> u8 {
         if let Media::Cd(cd) = &self.console.media {
             return cd.z80_ram[usize::from(addr)];
@@ -1603,28 +1770,25 @@ impl Z80Bus for Z80View<'_> {
         } else {
             &self.console.sm1_rom
         };
-        if rom.is_empty() {
+        let len = rom.len();
+        if len == 0 {
             return 0xFF;
         }
-        let off = match addr {
-            0x0000..=0x7FFF => usize::from(addr),
-            0x8000..=0xBFFF => {
-                usize::from(self.console.z80_banks[3]) * 0x4000 + usize::from(addr & 0x3FFF)
-            }
-            0xC000..=0xDFFF => {
-                usize::from(self.console.z80_banks[2]) * 0x2000 + usize::from(addr & 0x1FFF)
-            }
-            0xE000..=0xEFFF => {
-                usize::from(self.console.z80_banks[1]) * 0x1000 + usize::from(addr & 0x0FFF)
-            }
-            0xF000..=0xF7FF => {
-                usize::from(self.console.z80_banks[0]) * 0x0800 + usize::from(addr & 0x07FF)
-            }
-            0xF800..=0xFFFF => unreachable!(),
+        let off = if addr < 0x8000 {
+            usize::from(addr)
+        } else if addr < 0xC000 {
+            usize::from(self.console.z80_banks[3]) * 0x4000 + usize::from(addr & 0x3FFF)
+        } else if addr < 0xE000 {
+            usize::from(self.console.z80_banks[2]) * 0x2000 + usize::from(addr & 0x1FFF)
+        } else if addr < 0xF000 {
+            usize::from(self.console.z80_banks[1]) * 0x1000 + usize::from(addr & 0x0FFF)
+        } else {
+            usize::from(self.console.z80_banks[0]) * 0x0800 + usize::from(addr & 0x07FF)
         };
-        rom[off % rom.len()]
+        rom[if off < len { off } else { off % len }]
     }
 
+    #[inline(always)]
     fn write(&mut self, addr: u16, value: u8, _at: u64) {
         if let Media::Cd(cd) = &mut self.console.media {
             cd.z80_ram[usize::from(addr)] = value;
@@ -1678,8 +1842,9 @@ impl Z80Bus for Z80View<'_> {
         self.console.ym.irq()
     }
 
+    #[inline(always)]
     fn next_interrupt(&mut self, at: u64) -> u64 {
-        if self.console.ym.irq() { at } else { at + 64 }
+        if self.console.ym.irq() { at } else { u64::MAX }
     }
 
     fn nmi(&mut self, _at: u64) -> bool {

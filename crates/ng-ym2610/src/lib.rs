@@ -238,6 +238,9 @@ impl Ym2610 {
             0x27 => {
                 let prev = self.timer_ctrl;
                 self.timer_ctrl = val;
+                if (prev ^ val) & 0xC0 != 0 {
+                    self.recompute_fm_ch_phase_incs(1);
+                }
                 if val & 0x10 != 0 {
                     self.status0 &= !0x01;
                 }
@@ -328,6 +331,15 @@ impl Ym2610 {
                     let hi = self.ch2_slot_latches[s];
                     self.ch2_slot_blocks[s] = (hi >> 3) & 7;
                     self.ch2_slot_fnums[s] = (u16::from(hi & 7) << 8) | u16::from(val);
+                    if (self.timer_ctrl & 0xC0) != 0 {
+                        let op = &mut self.fm[1].ops[s];
+                        op.phase_inc = fm::calc_phase_inc(
+                            self.ch2_slot_fnums[s],
+                            self.ch2_slot_blocks[s],
+                            op.dt,
+                            op.mul,
+                        );
+                    }
                     return;
                 }
                 0xAC..=0xAE => {
@@ -345,7 +357,9 @@ impl Ym2610 {
             2 => 1,
             _ => return,
         };
-        let ch = &mut self.fm[bank_base + sub];
+        let ch_idx = bank_base + sub;
+        let ch2_3slot = ch_idx == 1 && (self.timer_ctrl & 0xC0) != 0;
+        let ch = &mut self.fm[ch_idx];
 
         if reg < 0xA0 {
             // Operator slot mapping: bits 3..2 -> 0=Op1, 1=Op3, 2=Op2, 3=Op4.
@@ -361,6 +375,12 @@ impl Ym2610 {
                 0x30 => {
                     op.dt = (val >> 4) & 7;
                     op.mul = val & 0x0F;
+                    let (fnum, block) = if ch2_3slot && op_idx < 3 {
+                        (self.ch2_slot_fnums[op_idx], self.ch2_slot_blocks[op_idx])
+                    } else {
+                        (ch.fnum, ch.block)
+                    };
+                    op.phase_inc = fm::calc_phase_inc(fnum, block, op.dt, op.mul);
                 }
                 0x40 => op.tl = val & 0x7F,
                 0x50 => {
@@ -385,6 +405,7 @@ impl Ym2610 {
                     let hi = ch.freq_latch;
                     ch.block = (hi >> 3) & 7;
                     ch.fnum = (u16::from(hi & 7) << 8) | u16::from(val);
+                    self.recompute_fm_ch_phase_incs(ch_idx);
                 }
                 0xA4 => ch.freq_latch = val,
                 0xB0 => {
@@ -402,6 +423,27 @@ impl Ym2610 {
         }
     }
 
+    /// Recompute cached `phase_inc` for all 4 operators of FM channel `ch_idx`.
+    pub(crate) fn recompute_fm_ch_phase_incs(&mut self, ch_idx: usize) {
+        let ch2_3slot = ch_idx == 1 && (self.timer_ctrl & 0xC0) != 0;
+        let ch = &mut self.fm[ch_idx];
+        for (op_idx, op) in ch.ops.iter_mut().enumerate() {
+            let (fnum, block) = if ch2_3slot && op_idx < 3 {
+                (self.ch2_slot_fnums[op_idx], self.ch2_slot_blocks[op_idx])
+            } else {
+                (ch.fnum, ch.block)
+            };
+            op.phase_inc = fm::calc_phase_inc(fnum, block, op.dt, op.mul);
+        }
+    }
+
+    /// Recompute cached `phase_inc` for all FM channels (e.g. after savestate load).
+    pub(crate) fn recompute_all_phase_incs(&mut self) {
+        for ch_idx in 0..4 {
+            self.recompute_fm_ch_phase_incs(ch_idx);
+        }
+    }
+
     /// Advance the YM2610 by one native FM sample (`144` YM2610 clocks = `1/55555.56` s),
     /// returning stereo `(left, right)` PCM samples in `i16`.
     ///
@@ -409,6 +451,23 @@ impl Ym2610 {
     /// - `v_rom_b`: ADPCM-B sample ROM (second V-ROM on carts if separate, else same as `v_rom_a`;
     ///   empty on Neo Geo CD, which uses YM2610B-without-B or ignores ADPCM-B).
     pub fn step_sample(&mut self, v_rom_a: &[u8], v_rom_b: &[u8]) -> (i16, i16) {
+        self.step_sample_opts(v_rom_a, v_rom_b, true, 36)
+    }
+
+    /// Advance the YM2610 by one native FM sample with optional output synthesis and
+    /// caller-batched SSG clocking.
+    ///
+    /// When `emit` is `false`, timers, LFO, FM phase/EG/Op1 feedback, and ADPCM state
+    /// still advance identically, while unused output synthesis and mixing are skipped.
+    /// Passing `ssg_clocks = 0` lets a resampling loop batch SSG clocks across dropped
+    /// samples and flush them before the next emitted sample or scanline boundary.
+    pub fn step_sample_opts(
+        &mut self,
+        v_rom_a: &[u8],
+        v_rom_b: &[u8],
+        emit: bool,
+        ssg_clocks: u32,
+    ) -> (i16, i16) {
         // 1. Timers (Timer A ticks every FM sample; Timer B every 16 FM samples).
         if self.timer_ctrl & 0x01 != 0 {
             if self.timer_a_counter <= 1 {
@@ -472,16 +531,21 @@ impl Ym2610 {
             } else {
                 None
             };
-            let (fl, fr) = step_fm_channel(ch, slot_freqs, self.eg_clock, tick_eg, lfo_am, tables);
+            let (fl, fr) =
+                step_fm_channel(ch, slot_freqs, self.eg_clock, tick_eg, lfo_am, tables, emit);
             left += fl >> 1;
             right += fr >> 1;
         }
 
         // 4. SSG (`forge-ym2149` at 2 MHz = 36 clocks per FM sample).
-        self.ssg.clock_many(36);
-        let ssg_out = (self.ssg.output() * 3500.0) as i32;
-        left += ssg_out;
-        right += ssg_out;
+        if ssg_clocks > 0 {
+            self.ssg.clock_many(ssg_clocks);
+        }
+        if emit {
+            let ssg_out = (self.ssg.output() * 3500.0) as i32;
+            left += ssg_out;
+            right += ssg_out;
+        }
 
         // 5. ADPCM-A (6 channels at 18.518 kHz = every 3 FM samples).
         self.adpcm_a_div += 1;
@@ -491,20 +555,28 @@ impl Ym2610 {
         } else {
             false
         };
-        let master_att = usize::from(63 - (self.adpcm_a_tl & 63));
-        for (i, ch) in self.adpcm_a.iter_mut().enumerate() {
-            if tick_a && ch.step(v_rom_a) {
-                self.status1 |= 1 << i;
-            }
-            if ch.playing {
-                let ch_att = usize::from(31 - (ch.level & 31));
-                let gain = self.adpcm_a_vol[(master_att + ch_att).min(127)];
-                let out = (ch.sample * gain) >> 8;
-                if ch.pan_l {
-                    left += out;
+        if emit {
+            let master_att = usize::from(63 - (self.adpcm_a_tl & 63));
+            for (i, ch) in self.adpcm_a.iter_mut().enumerate() {
+                if tick_a && ch.step(v_rom_a) {
+                    self.status1 |= 1 << i;
                 }
-                if ch.pan_r {
-                    right += out;
+                if ch.playing {
+                    let ch_att = usize::from(31 - (ch.level & 31));
+                    let gain = self.adpcm_a_vol[(master_att + ch_att).min(127)];
+                    let out = (ch.sample * gain) >> 8;
+                    if ch.pan_l {
+                        left += out;
+                    }
+                    if ch.pan_r {
+                        right += out;
+                    }
+                }
+            }
+        } else if tick_a {
+            for (i, ch) in self.adpcm_a.iter_mut().enumerate() {
+                if ch.step(v_rom_a) {
+                    self.status1 |= 1 << i;
                 }
             }
         }
@@ -513,6 +585,9 @@ impl Ym2610 {
         let (bl, br, b_eos) = self.adpcm_b.step(v_rom_b);
         if b_eos {
             self.status1 |= 0x80;
+        }
+        if !emit {
+            return (0, 0);
         }
         left += bl >> 1;
         right += br >> 1;

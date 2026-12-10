@@ -98,6 +98,9 @@ impl Stateful for Ym2610 {
             b.acc.state(io);
             b.prev_acc.state(io);
             b.step_size.state(io);
+            if io.loading() {
+                self.recompute_all_phase_incs();
+            }
         });
     }
 }

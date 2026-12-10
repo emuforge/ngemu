@@ -18,6 +18,7 @@ pub(crate) enum ResolvedEa {
 impl Cpu {
     /// Decode and evaluate an effective address `(mode, reg)` for operand size `size`.
     /// Returns the resolved target and the EA calculation cycles from Table 8-1.
+    #[inline(always)]
     pub(crate) fn resolve_ea<B: Bus>(
         &mut self,
         bus: &mut B,
@@ -98,6 +99,7 @@ impl Cpu {
 
     /// Resolve a control addressing mode (used by `LEA`, `PEA`, `JMP`, `JSR`, `MOVEM`).
     /// Returns `None` if `(mode, reg)` is not a valid control mode.
+    #[inline(always)]
     pub(crate) fn resolve_control_ea<B: Bus>(
         &mut self,
         bus: &mut B,
@@ -151,6 +153,7 @@ impl Cpu {
     }
 
     /// Read a value of size `size` from a resolved EA.
+    #[inline(always)]
     pub(crate) fn read_ea<B: Bus>(
         &mut self,
         bus: &mut B,
@@ -170,6 +173,7 @@ impl Cpu {
     }
 
     /// Write a value of size `size` to a resolved EA.
+    #[inline(always)]
     pub(crate) fn write_ea<B: Bus>(
         &mut self,
         bus: &mut B,

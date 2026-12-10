@@ -47,6 +47,7 @@ impl Cpu {
     }
 
     /// `dst + src`, updating X, N, Z, V, C.
+    #[inline(always)]
     pub(crate) fn alu_add(&mut self, dst: u32, src: u32, size: Size) -> u32 {
         let mask = size.mask();
         let sign = size.sign_bit();
@@ -104,6 +105,7 @@ impl Cpu {
     }
 
     /// `dst - src`. Updates N, Z, V, C; updates X only if `set_x` is true (SUB vs CMP).
+    #[inline(always)]
     pub(crate) fn alu_sub(&mut self, dst: u32, src: u32, size: Size, set_x: bool) -> u32 {
         let mask = size.mask();
         let sign = size.sign_bit();

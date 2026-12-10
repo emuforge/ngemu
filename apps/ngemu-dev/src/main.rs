@@ -11,7 +11,24 @@ use std::time::Instant;
 
 use forge_disc::Disc;
 use forge_state::{StateIo, Stateful};
-use ngemu_core::{Console, Pad, Region, SCREEN_HEIGHT, SCREEN_WIDTH, Settings, SystemMode};
+use ngemu_core::{Console, Media, Pad, Region, SCREEN_HEIGHT, SCREEN_WIDTH, Settings, SystemMode};
+
+enum DevErr {
+    Refused(String),
+    Fatal(String),
+}
+
+impl From<String> for DevErr {
+    fn from(s: String) -> Self {
+        Self::Fatal(s)
+    }
+}
+
+impl From<&str> for DevErr {
+    fn from(s: &str) -> Self {
+        Self::Fatal(s.to_string())
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -24,14 +41,23 @@ fn main() {
         "calls" => cmd_calls(&args[1..]),
         "inspect" => cmd_inspect(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
+        "core" => cmd_core(&args[1..]),
         "reload" => cmd_reload(&args[1..]),
         #[cfg(feature = "firmware")]
         "compare" => cmd_compare(&args[1..]),
-        other => Err(format!("unknown subcommand: {other}")),
+        other => Err(DevErr::Fatal(format!("unknown subcommand: {other}"))),
     };
     if let Err(e) = res {
-        eprintln!("ngemu-dev: {e}");
-        std::process::exit(1);
+        match e {
+            DevErr::Refused(msg) => {
+                eprintln!("ngemu-dev: {msg}");
+                std::process::exit(3);
+            }
+            DevErr::Fatal(msg) => {
+                eprintln!("ngemu-dev: {msg}");
+                std::process::exit(1);
+            }
+        }
     }
 }
 
@@ -39,10 +65,12 @@ fn print_usage() {
     println!(
         "Usage: ngemu-dev <command> [options] <rom-or-disc>\n\
          Commands:\n\
-         \x20 run [--frames N] [--system mvs|aes] [--region jp|us|eu] [--screenshot PATH.ppm] [--no-video] [--firmware PATH] <game>\n\
+         \x20 run [--frames N] [--headless|--no-video] [--seed N] [--system mvs|aes] [--region jp|us|eu] [--screenshot PATH.ppm] [--state PATH] [--firmware PATH] <game>\n\
+         \x20 verify [--frames N] [--seed N] [--out FILE] <game>\n\
+         \x20 core [--frames N] [--seed N] [--headless] --out FILE <game>\n\
+         \x20 reload [--frames N] [--seed N] <game>\n\
          \x20 calls [--frames N] [--system mvs|aes] [--region jp|us|eu] [--firmware PATH] <game>\n\
-         \x20 verify [--frames N] <game>\n\
-         \x20 reload [--frames N] <game>\n\
+         \x20 inspect [--frames N] [--mem ADDR:LEN] [--state PATH] <game>\n\
          \x20 compare --firmware PATH [--frames N] [--detail N] [--only HEX] <game>  (requires --features firmware)"
     );
 }
@@ -59,9 +87,11 @@ struct CommonOpts {
     only: Option<u32>,
     mem: Option<(u32, usize)>,
     state: Option<String>,
+    out: Option<String>,
+    seed: Option<u64>,
 }
 
-fn parse_opts(args: &[String]) -> Result<CommonOpts, String> {
+fn parse_opts(args: &[String]) -> Result<CommonOpts, DevErr> {
     let mut opts = CommonOpts {
         frames: 300,
         settings: Settings::default(),
@@ -74,6 +104,8 @@ fn parse_opts(args: &[String]) -> Result<CommonOpts, String> {
         only: None,
         mem: None,
         state: None,
+        out: None,
+        seed: None,
     };
     let mut i = 0;
     while i < args.len() {
@@ -107,9 +139,22 @@ fn parse_opts(args: &[String]) -> Result<CommonOpts, String> {
                 i += 1;
                 opts.screenshot = Some(args.get(i).ok_or("--screenshot requires a path")?.clone());
             }
-            "--no-video" => {
+            "--no-video" | "--headless" => {
                 opts.render_video = false;
                 opts.render_audio = false;
+            }
+            "--out" => {
+                i += 1;
+                opts.out = Some(args.get(i).ok_or("--out requires a path".to_string())?.clone());
+            }
+            "--seed" => {
+                i += 1;
+                opts.seed = Some(
+                    args.get(i)
+                        .ok_or("--seed requires a number".to_string())?
+                        .parse()
+                        .map_err(|_| "invalid --seed".to_string())?,
+                );
             }
             "--firmware" => {
                 i += 1;
@@ -142,7 +187,7 @@ fn parse_opts(args: &[String]) -> Result<CommonOpts, String> {
                 i += 1;
                 opts.state = Some(args.get(i).ok_or("--state requires a path")?.clone());
             }
-            arg if arg.starts_with('-') => return Err(format!("unknown flag: {arg}")),
+            arg if arg.starts_with('-') => return Err(format!("unknown flag: {arg}").into()),
             path => opts.game = path.to_string(),
         }
         i += 1;
@@ -153,55 +198,159 @@ fn parse_opts(args: &[String]) -> Result<CommonOpts, String> {
     Ok(opts)
 }
 
-fn load_console(opts: &CommonOpts) -> Result<Console, String> {
+fn load_console(opts: &CommonOpts) -> Result<Console, DevErr> {
     let mut console = Console::new();
     console.set_settings(opts.settings);
 
     #[cfg(feature = "firmware")]
     if let Some(fw_path) = &opts.firmware {
-        let bytes =
-            fs::read(fw_path).map_err(|e| format!("failed to read firmware {fw_path}: {e}"))?;
+        let bytes = fs::read(fw_path)
+            .map_err(|e| DevErr::Fatal(format!("failed to read firmware {fw_path}: {e}")))?;
         console.set_bios_override(bytes);
     }
     #[cfg(not(feature = "firmware"))]
     if opts.firmware.is_some() {
-        return Err("--firmware requires building ngemu-dev with --features firmware".into());
+        return Err(DevErr::Fatal(
+            "--firmware requires building ngemu-dev with --features firmware".into(),
+        ));
     }
 
     let path = Path::new(&opts.game);
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if ext == "cue" || ext == "chd" || Disc::is_in_zip(path) {
-        let disc = Disc::open(path)?;
-        console.load_cd(disc)?;
+        let disc = Disc::open(path).map_err(DevErr::Refused)?;
+        console.load_cd(disc).map_err(DevErr::Refused)?;
     } else {
-        let bytes = fs::read(path).map_err(|e| format!("failed to read {}: {e}", opts.game))?;
-        console.load_cartridge(&bytes)?;
+        let bytes = fs::read(path)
+            .map_err(|e| DevErr::Fatal(format!("failed to read {}: {e}", opts.game)))?;
+        console.load_cartridge(&bytes).map_err(DevErr::Refused)?;
     }
     if let Some(state_path) = &opts.state {
-        let bytes =
-            fs::read(state_path).map_err(|e| format!("failed to read state {state_path}: {e}"))?;
-        let payload = forge_state::unpack(&bytes, "ngemu", console.title_id()).or_else(|_| {
-            // forge-app stores states under the SHA-1 of Console::data(), which is the parent dir name.
-            let dir_id = Path::new(state_path)
-                .parent()
-                .and_then(|p| p.file_name())
-                .and_then(|n| n.to_str())
-                .unwrap_or("");
-            forge_state::unpack(&bytes, "ngemu", dir_id)
-        })?;
+        let bytes = fs::read(state_path)
+            .map_err(|e| DevErr::Fatal(format!("failed to read state {state_path}: {e}")))?;
+        let payload = forge_state::unpack(&bytes, "ngemu", console.title_id())
+            .or_else(|_| {
+                let dir_id = Path::new(state_path)
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("");
+                forge_state::unpack(&bytes, "ngemu", dir_id)
+            })
+            .map_err(DevErr::Fatal)?;
         let mut io = StateIo::load(payload.to_vec());
         console.state(&mut io);
         if let Some(why) = io.failed() {
-            return Err(format!("savestate load failed: {why}"));
+            return Err(DevErr::Fatal(format!("savestate load failed: {why}")));
         }
     }
     Ok(console)
 }
 
+fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    h
+}
+
 fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3)
-    })
+    fnv1a_update(0xCBF2_9CE4_8422_2325u64, bytes)
+}
+
+fn ram_hash(console: &Console) -> u64 {
+    match &console.media {
+        Media::Cd(cd) => fnv1a(&cd.prg_ram[0x10_0000..0x11_0000]),
+        _ => fnv1a(console.work_ram.as_slice()),
+    }
+}
+
+fn audio_hash(console: &Console) -> u64 {
+    let mut h = 0xCBF2_9CE4_8422_2325u64;
+    for &s in console.audio_samples() {
+        h = fnv1a_update(h, &s.to_le_bytes());
+    }
+    h
+}
+
+fn core_visible_hash(console: &Console) -> u64 {
+    let mut h = ram_hash(console);
+    for &d in &console.m68k.d {
+        h = fnv1a_update(h, &d.to_le_bytes());
+    }
+    for &a in &console.m68k.a {
+        h = fnv1a_update(h, &a.to_le_bytes());
+    }
+    h = fnv1a_update(h, &console.m68k.pc.to_le_bytes());
+    h = fnv1a_update(h, &console.m68k.sr.to_le_bytes());
+    h = fnv1a_update(h, &console.m68k.cycles().to_le_bytes());
+    for &w in console.lspc.vram_low.iter() {
+        h = fnv1a_update(h, &w.to_le_bytes());
+    }
+    for &w in console.lspc.vram_high.iter() {
+        h = fnv1a_update(h, &w.to_le_bytes());
+    }
+    for bank in console.lspc.palette_ram.iter() {
+        for &w in bank.iter() {
+            h = fnv1a_update(h, &w.to_le_bytes());
+        }
+    }
+    h = fnv1a_update(h, &[console.sound_cmd, console.sound_reply]);
+    h
+}
+
+fn state_hash(console: &mut Console) -> u64 {
+    let mut io = StateIo::save();
+    console.state(&mut io);
+    fnv1a(&io.into_bytes())
+}
+
+/// Deterministic input generator for a frame:
+/// - Without `--seed`: taps COIN at frame 120 and START at frame 180.
+/// - With `--seed S`: enters gameplay (COIN/START/A taps) then holds reproducible
+///   pseudo-random directions and action buttons so benchmarks exercise active play.
+fn pad_for_frame(frame: usize, seed: Option<u64>) -> [Pad; 2] {
+    let mut p1 = Pad::default();
+    if let Some(s) = seed {
+        match frame {
+            60 | 120 => p1.0 |= Pad::COIN,
+            150 | 210 | 270 | 330 | 390 => p1.0 |= Pad::START,
+            180 | 240 | 300 | 360 | 420 | 480 => p1.0 |= Pad::A,
+            f if f > 240 => {
+                // Change held buttons every 12 frames deterministically from (seed, chunk).
+                let mut x = s ^ ((f as u64 / 12).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                x ^= x >> 30;
+                x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                x ^= x >> 27;
+                // Pick 1 non-conflicting horizontal/vertical direction + A/B/C/D.
+                match x & 3 {
+                    1 => p1.0 |= Pad::LEFT,
+                    2 => p1.0 |= Pad::RIGHT,
+                    _ => {}
+                }
+                match (x >> 2) & 3 {
+                    1 => p1.0 |= Pad::UP,
+                    2 => p1.0 |= Pad::DOWN,
+                    _ => {}
+                }
+                if (x >> 4) & 3 == 1 {
+                    p1.0 |= Pad::A;
+                }
+                if (x >> 6) & 3 == 1 {
+                    p1.0 |= Pad::B;
+                }
+                if (x >> 8) & 7 == 1 {
+                    p1.0 |= Pad::C;
+                }
+            }
+            _ => {}
+        }
+    } else if frame == 120 {
+        p1.0 |= Pad::COIN;
+    } else if frame == 180 {
+        p1.0 |= Pad::START;
+    }
+    [p1, Pad::default()]
 }
 
 fn write_ppm(path: &str, rgba: &[u8]) -> Result<(), String> {
@@ -213,26 +362,21 @@ fn write_ppm(path: &str, rgba: &[u8]) -> Result<(), String> {
     fs::write(path, out).map_err(|e| format!("failed to write {path}: {e}"))
 }
 
-fn cmd_run(args: &[String]) -> Result<(), String> {
+fn cmd_run(args: &[String]) -> Result<(), DevErr> {
     let opts = parse_opts(args)?;
     let mut console = load_console(&opts)?;
     let t0 = Instant::now();
     for f in 0..opts.frames {
-        // Basic attract-mode / coin+start tap at frames 120 and 180 if testing interactively.
-        let mut p1 = Pad::default();
-        if f == 120 {
-            p1.0 |= Pad::COIN;
-        } else if f == 180 {
-            p1.0 |= Pad::START;
-        }
-        console.step_frame_opts([p1, Pad::default()], opts.render_video, opts.render_audio);
+        let pads = pad_for_frame(f, opts.seed);
+        console.step_frame_opts(pads, opts.render_video, opts.render_audio);
     }
-    let us = t0.elapsed().as_micros();
+    let total_us = t0.elapsed().as_micros();
+    let per_frame_us = total_us as f64 / opts.frames.max(1) as f64;
     let fb = console.framebuffer();
     let non_black =
         fb.as_chunks::<4>().0.iter().filter(|p| p[0] > 4 || p[1] > 4 || p[2] > 4).count();
     let fb_hash = fnv1a(fb);
-    let ram_hash = fnv1a(console.work_ram.as_slice());
+    let ram = ram_hash(&console);
 
     if let Some(shot) = &opts.screenshot {
         write_ppm(shot, fb)?;
@@ -246,13 +390,15 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         non_black,
         SCREEN_WIDTH * SCREEN_HEIGHT,
         fb_hash,
-        ram_hash,
-        us
+        ram,
+        total_us
     );
+    // Final JSON line for forge/tools/builds.py (`times` and `sweep`).
+    println!("{{\"us\":{per_frame_us:.2},\"ram\":\"{ram:016x}\",\"fb\":\"{fb_hash:016x}\"}}");
     Ok(())
 }
 
-fn cmd_calls(args: &[String]) -> Result<(), String> {
+fn cmd_calls(args: &[String]) -> Result<(), DevErr> {
     let opts = parse_opts(args)?;
     let mut console = load_console(&opts)?;
     let mut counts: BTreeMap<(u32, u32), usize> = BTreeMap::new();
@@ -279,7 +425,7 @@ fn cmd_calls(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_inspect(args: &[String]) -> Result<(), String> {
+fn cmd_inspect(args: &[String]) -> Result<(), DevErr> {
     let opts = parse_opts(args)?;
     let mut console = load_console(&opts)?;
     let mut ring = [(0u32, 0u16, 0u32); 32];
@@ -400,27 +546,59 @@ fn cmd_inspect(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_verify(args: &[String]) -> Result<(), String> {
+fn cmd_verify(args: &[String]) -> Result<(), DevErr> {
     let opts = parse_opts(args)?;
+    if let Some(out_path) = &opts.out {
+        let mut c = load_console(&opts)?;
+        let mut buf = Vec::with_capacity(opts.frames * 32);
+        for f in 0..opts.frames {
+            let pads = pad_for_frame(f, opts.seed);
+            c.step_frame_opts(pads, true, true);
+            buf.extend_from_slice(&ram_hash(&c).to_le_bytes());
+            buf.extend_from_slice(&fnv1a(c.framebuffer()).to_le_bytes());
+            buf.extend_from_slice(&audio_hash(&c).to_le_bytes());
+            buf.extend_from_slice(&state_hash(&mut c).to_le_bytes());
+        }
+        fs::write(out_path, buf)
+            .map_err(|e| DevErr::Fatal(format!("failed to write {out_path}: {e}")))?;
+        return Ok(());
+    }
     let mut a = load_console(&opts)?;
     let mut b = load_console(&opts)?;
-    for _ in 0..opts.frames {
-        a.step_frame([Pad::default(); 2]);
-        b.step_frame([Pad::default(); 2]);
+    for f in 0..opts.frames {
+        let pads = pad_for_frame(f, opts.seed);
+        a.step_frame(pads);
+        b.step_frame(pads);
     }
-    if a.framebuffer() != b.framebuffer() || a.work_ram != b.work_ram {
-        return Err("determinism check failed: two identical runs diverged".into());
+    if a.framebuffer() != b.framebuffer() || ram_hash(&a) != ram_hash(&b) {
+        return Err(DevErr::Fatal("determinism check failed: two identical runs diverged".into()));
     }
     println!("verify: OK ({} frames identical, fb={:016x})", opts.frames, fnv1a(a.framebuffer()));
     Ok(())
 }
 
-fn cmd_reload(args: &[String]) -> Result<(), String> {
+fn cmd_core(args: &[String]) -> Result<(), DevErr> {
+    let opts = parse_opts(args)?;
+    let out_path =
+        opts.out.as_deref().ok_or_else(|| DevErr::Fatal("core requires --out FILE".into()))?;
+    let mut c = load_console(&opts)?;
+    let mut buf = Vec::with_capacity(opts.frames * 8);
+    for f in 0..opts.frames {
+        let pads = pad_for_frame(f, opts.seed);
+        c.step_frame_opts(pads, opts.render_video, opts.render_audio);
+        buf.extend_from_slice(&core_visible_hash(&c).to_le_bytes());
+    }
+    fs::write(out_path, buf)
+        .map_err(|e| DevErr::Fatal(format!("failed to write {out_path}: {e}")))?;
+    Ok(())
+}
+
+fn cmd_reload(args: &[String]) -> Result<(), DevErr> {
     let opts = parse_opts(args)?;
     let half = opts.frames / 2;
     let mut a = load_console(&opts)?;
-    for _ in 0..half {
-        a.step_frame([Pad::default(); 2]);
+    for f in 0..half {
+        a.step_frame(pad_for_frame(f, opts.seed));
     }
     let mut io = StateIo::save();
     a.state(&mut io);
@@ -430,15 +608,21 @@ fn cmd_reload(args: &[String]) -> Result<(), String> {
     let mut io = StateIo::load(saved);
     b.state(&mut io);
     if let Some(why) = io.failed() {
-        return Err(format!("savestate load failed: {why}"));
+        return Err(DevErr::Fatal(format!("savestate load failed: {why}")));
     }
 
-    for _ in half..opts.frames {
-        a.step_frame([Pad::default(); 2]);
-        b.step_frame([Pad::default(); 2]);
+    for f in half..opts.frames {
+        let pads = pad_for_frame(f, opts.seed);
+        a.step_frame(pads);
+        b.step_frame(pads);
     }
-    if a.framebuffer() != b.framebuffer() || a.work_ram != b.work_ram {
-        return Err("reload check failed: reloaded state diverged".into());
+    let fb_diff = a.framebuffer() != b.framebuffer();
+    let ram_diff = ram_hash(&a) != ram_hash(&b);
+    let audio_diff = audio_hash(&a) != audio_hash(&b);
+    if fb_diff || ram_diff || audio_diff {
+        return Err(DevErr::Fatal(format!(
+            "reload check failed: diverged (fb={fb_diff}, ram={ram_diff}, audio={audio_diff})"
+        )));
     }
     println!(
         "reload: OK (saved at frame {half}, matched through frame {}, fb={:016x})",
@@ -449,7 +633,7 @@ fn cmd_reload(args: &[String]) -> Result<(), String> {
 }
 
 #[cfg(feature = "firmware")]
-fn cmd_compare(args: &[String]) -> Result<(), String> {
+fn cmd_compare(args: &[String]) -> Result<(), DevErr> {
     let opts = parse_opts(args)?;
     if opts.firmware.is_none() {
         return Err("compare requires --firmware PATH".into());

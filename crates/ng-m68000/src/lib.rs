@@ -120,6 +120,14 @@ pub trait Bus {
     fn wait_cycles(&mut self, _addr: u32, _at: u64) -> u64 {
         0
     }
+
+    /// True if a write to 24-bit `addr` could change [`Bus::ipl`].
+    /// Returning `false` lets the CPU keep its cached `next_irq_check` across
+    /// plain RAM writes instead of polling [`Bus::ipl`] after every store.
+    #[inline(always)]
+    fn write_may_affect_ipl(&self, _addr: u32) -> bool {
+        true
+    }
 }
 
 /// Operand size for 68000 instructions.
@@ -329,23 +337,51 @@ impl Cpu {
 
     /// Execute instructions until `self.cycles() >= until`.
     pub fn run<B: Bus>(&mut self, bus: &mut B, until: u64) {
-        while self.cycles < until {
-            if self.stopped {
-                if self.check_interrupt(bus) {
-                    continue;
-                }
-                let next = bus.next_interrupt(self.cycles);
-                let target = next.min(until);
-                if target > self.cycles {
-                    // Advance in 4-cycle multiples while stopped.
-                    let delta = (target - self.cycles + 3) & !3;
-                    self.cycles = self.cycles.wrapping_add(delta);
-                } else {
-                    self.cycles = self.cycles.wrapping_add(4);
-                }
+        self.run_while(bus, until, |_| true);
+    }
+
+    /// Execute instructions until `self.cycles() >= until` or `keep_running(self)` returns false.
+    #[inline]
+    pub fn run_while<B: Bus, F: Fn(&Self) -> bool>(
+        &mut self,
+        bus: &mut B,
+        until: u64,
+        keep_running: F,
+    ) {
+        while self.cycles < until && keep_running(self) {
+            if self.cycles >= self.next_irq_check && self.check_interrupt(bus) {
                 continue;
             }
-            self.step(bus);
+            if self.stopped {
+                self.cycles = self.cycles.wrapping_add(4);
+                continue;
+            }
+            let trace_before = (self.sr & SR_T) != 0;
+            if self.pc & 1 != 0 {
+                self.take_address_error(
+                    bus,
+                    AddressError {
+                        addr: self.pc,
+                        write: false,
+                        program: true,
+                        ir: self.current_ir,
+                    },
+                );
+                continue;
+            }
+            let op = self.bus_read_word_raw(bus, self.pc);
+            self.current_ir = op;
+            self.pc = self.pc.wrapping_add(2);
+            let took_exception = match self.execute_opcode(bus, op) {
+                Ok(exc) => exc,
+                Err(err) => {
+                    self.take_address_error(bus, err);
+                    true
+                }
+            };
+            if trace_before && !took_exception {
+                self.take_exception(bus, vector::TRACE, 34);
+            }
         }
     }
 
@@ -526,7 +562,9 @@ impl Cpu {
             self.cycles = self.cycles.wrapping_add(wait);
         }
         bus.write_byte(a, val, self.cycles);
-        self.next_irq_check = self.cycles;
+        if bus.write_may_affect_ipl(a) {
+            self.next_irq_check = self.cycles;
+        }
     }
 
     /// Write a big-endian word on the 24-bit bus without alignment check.
@@ -538,7 +576,9 @@ impl Cpu {
             self.cycles = self.cycles.wrapping_add(wait);
         }
         bus.write_word(a, val, self.cycles);
-        self.next_irq_check = self.cycles;
+        if bus.write_may_affect_ipl(a) {
+            self.next_irq_check = self.cycles;
+        }
     }
 
     /// Write a big-endian word, raising Address Error on odd addresses.

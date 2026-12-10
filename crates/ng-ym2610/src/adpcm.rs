@@ -99,7 +99,9 @@ impl AdpcmAChannel {
             self.sample = 0;
             return true;
         }
-        let byte = rom[(self.cur_addr as usize) % rom.len()];
+        let addr = self.cur_addr as usize;
+        let len = rom.len();
+        let byte = rom[if addr < len { addr } else { addr % len }];
         let nibble = if self.low_nibble { byte & 0x0F } else { byte >> 4 };
 
         let step = ADPCM_A_STEP[self.step_idx as usize];
@@ -224,7 +226,9 @@ impl AdpcmBChannel {
                 self.playing = false;
                 return (0, 0, true);
             }
-            let byte = rom[(self.cur_addr as usize) % rom.len()];
+            let addr = self.cur_addr as usize;
+            let len = rom.len();
+            let byte = rom[if addr < len { addr } else { addr % len }];
             let nibble = if self.low_nibble { byte & 0x0F } else { byte >> 4 };
 
             self.prev_acc = self.acc;

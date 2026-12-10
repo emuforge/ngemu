@@ -43,6 +43,7 @@ impl Stateful for Lspc2 {
                 if self.scanline >= crate::SCANLINES_PER_FRAME {
                     io.fail("LSPC2 scanline out of range");
                 }
+                self.rebuild_caches();
             }
         });
     }
