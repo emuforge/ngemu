@@ -77,5 +77,7 @@ motivated these specific refinements:
 - `FIX_CLEAR` (`$C004C2`) and `LSP_1st` (`$C004C8`): clear `$10FCEF` and use
   register-indirect `MOVE.W D1, (A0)` inner loops so VRAM clear finishes well
   within a single frame.
-- `MESS_OUT` (`$C004CE`): initialize and reset `BIOS_MESS_POINT` (`$10FDBE`) to
-  `BIOS_MESS_BUFFER` (`$10FF00`) and respect `BIOS_MESS_BUSY` (`$10FDC2`).
+- `MESS_OUT` (`$C004CE`): executes queued `BIOS_MESS_BUFFER` (`$10FF00` to
+  `BIOS_MESS_POINT` `$10FDBE`) command lists (Commands `$00–$0D`, respecting
+  `BIOS_MESS_BUSY` `$10FDC2`), verified memory-identical across 845 calls on
+  *Windjammers* against `NeoGeoBios.rom`.

@@ -6,6 +6,7 @@
 //! cartridge header (`$000100–$000138`). No bytes from SNK's BIOS are used.
 
 use crate::asm68k::Asm68k;
+use crate::cd::cd_svc;
 
 /// Size of the MVS/AES 68000 System ROM (128 KiB mapped at `$C00000..$C1FFFF`).
 pub const MVS_AES_BIOS_SIZE: usize = 0x20000;
@@ -263,6 +264,7 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.beq("sys_int1_no_kick");
     a.move_b_imm_abs(0x00, 0x0030_0001); // Kick watchdog
     a.label("sys_int1_no_kick");
+    a.jsr_label("mess_out");
     a.jsr_label("sys_io");
     a.pop_all();
     a.rte();
@@ -535,14 +537,15 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.rts();
 
     // -------------------------------------------------------------------------
-    // MESS_OUT ($C004CE): Reset BIOS_MESS_POINT ($10FDBE) to BIOS_MESS_BUFFER
-    // ($10FF00) when not busy ($10FDC2 == 0).
+    // MESS_OUT ($C004CE): Execute queued VRAM command lists from
+    // BIOS_MESS_BUFFER ($10FF00) up to BIOS_MESS_POINT ($10FDBE) when
+    // BIOS_MESS_BUSY ($10FDC2) is clear.
     // -------------------------------------------------------------------------
     a.label("mess_out");
-    a.tst_b_abs(0x0010_FDC2); // BIOS_MESS_BUSY
-    a.bne("mess_out_done");
-    a.move_l_imm_abs(0x0010_FF00, 0x0010_FDBE);
-    a.label("mess_out_done");
+    a.push_regs(0x0100); // Save D7
+    a.move_w_imm_d(cd_svc::MESS_OUT, 7);
+    a.trap(15);
+    a.pop_regs(0x0080); // Restore D7
     a.rts();
 
     a.finish(MVS_AES_BIOS_SIZE)

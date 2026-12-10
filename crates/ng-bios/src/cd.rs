@@ -34,6 +34,8 @@ pub mod cd_svc {
     pub const VIDEO_EN: u16 = 0x0006;
     /// `BIOSF_CD_CHECK` / status poll.
     pub const CD_CHECK: u16 = 0x0007;
+    /// `MESS_OUT` ($C004CE): execute `BIOS_MESS_BUFFER` (`$10FF00..BIOS_MESS_POINT`).
+    pub const MESS_OUT: u16 = 0x0010;
 }
 
 /// Build our 512 KiB Neo Geo CD / CDZ 68000 BIOS image for `region`
@@ -135,6 +137,7 @@ pub fn build_cd_bios(region: u8) -> Vec<u8> {
     a.move_w_imm_abs(0x0004, 0x003C_000C); // Ack VBlank IRQ
     a.move_b_imm_abs(0x00, 0x0030_0001); // Kick watchdog
     a.move_b_imm_abs(0x01, 0x0010_F6D9); // CDDA / CD drive ready flag
+    a.jsr_label("cd_mess_out");
     a.jsr_label("cd_sys_io");
     a.pop_all();
     a.rte();
@@ -335,10 +338,10 @@ pub fn build_cd_bios(region: u8) -> Vec<u8> {
     a.rts();
 
     a.label("cd_mess_out");
-    a.tst_b_abs(0x0010_FDC2);
-    a.bne("cd_mess_done");
-    a.move_l_imm_abs(0x0010_FF00, 0x0010_FDBE);
-    a.label("cd_mess_done");
+    a.push_regs(0x0100); // Save D7
+    a.move_w_imm_d(cd_svc::MESS_OUT, 7);
+    a.trap(15);
+    a.pop_regs(0x0080); // Restore D7
     a.rts();
 
     // Neo Geo CD BIOSF_* service wrappers

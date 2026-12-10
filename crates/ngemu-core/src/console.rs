@@ -507,12 +507,13 @@ impl Console {
     /// Step the MC68000 by one instruction, catching up scanlines, Z80, and audio
     /// whenever a scanline boundary is crossed. Returns the 68k cycles elapsed.
     pub fn step_m68k(&mut self, render_video: bool, render_audio: bool) -> u64 {
-        // Intercept built-in CD BIOS TRAP #15 service calls only when our built-in CD BIOS is active.
-        if self.is_cd() && !self.custom_bios && (0x00C0_0000..0x00C8_0000).contains(&self.m68k.pc) {
+        // Intercept built-in BIOS TRAP #15 service calls only when our built-in BIOS is active
+        // (never when a developer's own BIOS dump is loaded via `firmware` mode).
+        if !self.custom_bios && (0x00C0_0000..0x00C8_0000).contains(&self.m68k.pc) {
             let op = self.peek_word_68k(self.m68k.pc);
             if op == 0x4E4F {
                 self.m68k.pc = self.m68k.pc.wrapping_add(2);
-                self.handle_cd_bios_service();
+                self.handle_builtin_bios_service();
                 self.m68k.set_cycles(self.m68k.cycles() + 34);
                 return 34;
             }
@@ -647,10 +648,11 @@ impl Console {
         }
     }
 
-    /// Built-in Neo Geo CD BIOS service handler (`TRAP #15` inside our CD BIOS).
-    fn handle_cd_bios_service(&mut self) {
+    /// Built-in BIOS service handler (`TRAP #15` inside our MVS/AES/CD BIOSes).
+    fn handle_builtin_bios_service(&mut self) {
         let code = self.m68k.d[7] as u16;
         match code {
+            cd_svc::MESS_OUT => self.execute_mess_out(),
             cd_svc::BOOT_IPL => {
                 if let Media::Cd(cd) = &mut self.media {
                     let _ = cd.load_ipl();
@@ -739,6 +741,217 @@ impl Console {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Write a 32-bit big-endian longword directly to 68k work RAM / CD PRG RAM.
+    fn poke_long_68k(&mut self, addr: u32, val: u32) {
+        let a = addr & 0x00FF_FFFF;
+        let bytes = val.to_be_bytes();
+        for (i, b) in bytes.into_iter().enumerate() {
+            let dst = a.wrapping_add(i as u32);
+            match &mut self.media {
+                Media::Cd(cd) if dst < 0x20_0000 => cd.prg_ram[dst as usize] = b,
+                _ if (0x10_0000..0x20_0000).contains(&dst) => {
+                    self.work_ram[(dst as usize) & 0xFFFF] = b;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Execute the Neo Geo BIOS `MESS_OUT` (`$C004CE`) VRAM command queue from
+    /// `BIOS_MESS_BUFFER` (`$10FF00`) up to `BIOS_MESS_POINT` (`$10FDBE`).
+    ///
+    /// Implements Commands `$00` through `$0D` per `wiki.neogeodev.org/index.php/MESS_OUT`.
+    pub(crate) fn execute_mess_out(&mut self) {
+        const BIOS_MESS_POINT: u32 = 0x0010_FDBE;
+        const BIOS_MESS_BUSY: u32 = 0x0010_FDC2;
+        const BIOS_MESS_BUFFER: u32 = 0x0010_FF00;
+
+        if self.peek_byte_68k(BIOS_MESS_BUSY) != 0 {
+            return;
+        }
+        let end_ptr = self.peek_long_68k(BIOS_MESS_POINT);
+        if !(BIOS_MESS_BUFFER..=0x0011_0000).contains(&end_ptr) || end_ptr == BIOS_MESS_BUFFER {
+            return;
+        }
+
+        let mut buf_ptr = BIOS_MESS_BUFFER;
+        let mut guard = 0usize;
+        while buf_ptr + 4 <= end_ptr && guard < 256 {
+            guard += 1;
+            let entry = self.peek_long_68k(buf_ptr);
+            buf_ptr = buf_ptr.wrapping_add(4);
+            if entry == 0 {
+                // Direct inline commands in BIOS_MESS_BUFFER starting right after the null long.
+                self.run_mess_list(&mut buf_ptr, end_ptr);
+            } else {
+                let mut list_ptr = entry & 0x00FF_FFFF;
+                self.run_mess_list(&mut list_ptr, 0x0100_0000);
+            }
+        }
+
+        self.poke_long_68k(BIOS_MESS_POINT, BIOS_MESS_BUFFER);
+    }
+
+    /// Execute one `MESS_OUT` command list starting at `*pc` until Command `$0000`.
+    fn run_mess_list(&mut self, pc: &mut u32, limit: u32) {
+        let mut is_word = false;
+        let mut has_len = false;
+        let mut upper_byte: u8 = 0;
+        let mut end_or_len: u16 = 0x00FF;
+        let mut vram_addr: u16 = 0x7000;
+        let mut data_ptr: u32 = 0;
+        let mut call_stack: Vec<u32> = Vec::new();
+        let mut ops = 0usize;
+
+        while *pc + 2 <= limit && ops < 4096 {
+            ops += 1;
+            let cmd = self.peek_word_68k(*pc);
+            *pc = pc.wrapping_add(2);
+            let hi = (cmd >> 8) as u8;
+            let op = (cmd & 0x0F) as u8;
+
+            match op {
+                // Command 0: End of command list
+                0x0 => break,
+                // Command 1: Set data format (bit 9 = words, bit 8 = defined length)
+                0x1 => {
+                    is_word = (cmd & 0x0200) != 0;
+                    has_len = (cmd & 0x0100) != 0;
+                    let param = self.peek_word_68k(*pc);
+                    *pc = pc.wrapping_add(2);
+                    if is_word {
+                        end_or_len = param;
+                    } else {
+                        upper_byte = (param >> 8) as u8;
+                        end_or_len = param & 0x00FF;
+                    }
+                }
+                // Command 2: Set VRAM auto-increment (sign-extended 8-bit hi byte)
+                0x2 => {
+                    let inc = i16::from(hi as i8) as u16;
+                    self.lspc.write_register(0x3C_0004, inc);
+                }
+                // Command 3: Set VRAM address
+                0x3 => {
+                    vram_addr = self.peek_word_68k(*pc);
+                    *pc = pc.wrapping_add(2);
+                    self.lspc.write_register(0x3C_0000, vram_addr);
+                }
+                // Command 4: Set data address and output
+                0x4 => {
+                    data_ptr = self.peek_long_68k(*pc) & 0x00FF_FFFF;
+                    *pc = pc.wrapping_add(4);
+                    self.mess_emit_stream(&mut data_ptr, is_word, has_len, upper_byte, end_or_len);
+                }
+                // Command 5: Add to current VRAM address
+                0x5 => {
+                    let delta = self.peek_word_68k(*pc);
+                    *pc = pc.wrapping_add(2);
+                    vram_addr = vram_addr.wrapping_add(delta);
+                    self.lspc.write_register(0x3C_0000, vram_addr);
+                }
+                // Command 6: Resume data output from current data_ptr
+                0x6 => {
+                    self.mess_emit_stream(&mut data_ptr, is_word, has_len, upper_byte, end_or_len);
+                }
+                // Command 7: Inline output data right in the command stream
+                0x7 => {
+                    self.mess_emit_stream(pc, is_word, has_len, upper_byte, end_or_len);
+                    if *pc & 1 != 0 {
+                        *pc = pc.wrapping_add(1);
+                    }
+                }
+                // Command 8 / 9: Write 8x16 text (top tile at vram_addr, bottom at vram_addr+1, mod=$20)
+                0x8 | 0x9 => {
+                    self.lspc.write_register(0x3C_0004, 0x0020);
+                    let top_hi = u16::from(hi) << 8;
+                    let bot_hi = u16::from((hi & 0xF0) | ((hi.wrapping_add(1)) & 0x0F)) << 8;
+                    let mut col_addr = vram_addr;
+                    for _ in 0..256 {
+                        let b = self.peek_byte_68k(*pc);
+                        *pc = pc.wrapping_add(1);
+                        if b == 0xFF {
+                            break;
+                        }
+                        self.lspc.write_register(0x3C_0000, col_addr);
+                        self.lspc.write_register(0x3C_0002, top_hi | u16::from(b));
+                        self.lspc.write_register(0x3C_0000, col_addr.wrapping_add(1));
+                        self.lspc.write_register(0x3C_0002, bot_hi | u16::from(b));
+                        col_addr = col_addr.wrapping_add(0x0020);
+                    }
+                    if *pc & 1 != 0 {
+                        *pc = pc.wrapping_add(1);
+                    }
+                }
+                // Command A: Call sub-list
+                0xA => {
+                    let sub = self.peek_long_68k(*pc) & 0x00FF_FFFF;
+                    *pc = pc.wrapping_add(4);
+                    if call_stack.len() < 8 {
+                        call_stack.push(*pc);
+                        *pc = sub;
+                    }
+                }
+                // Command B: Return from sub-list
+                0xB => {
+                    if let Some(ret) = call_stack.pop() {
+                        *pc = ret;
+                    } else {
+                        break;
+                    }
+                }
+                // Command C: Repeat word `hi` times
+                0xC => {
+                    let word = self.peek_word_68k(*pc);
+                    *pc = pc.wrapping_add(2);
+                    for _ in 0..usize::from(hi) {
+                        self.lspc.write_register(0x3C_0002, word);
+                    }
+                }
+                // Command D: Repeat and increment word `hi` times
+                0xD => {
+                    let mut word = self.peek_word_68k(*pc);
+                    *pc = pc.wrapping_add(2);
+                    for _ in 0..usize::from(hi) {
+                        self.lspc.write_register(0x3C_0002, word);
+                        word = (word & 0xFF00) | (word.wrapping_add(1) & 0x00FF);
+                    }
+                }
+                _ => break,
+            }
+        }
+    }
+
+    /// Emit byte or word data for `MESS_OUT` Commands 4, 6, and 7.
+    fn mess_emit_stream(
+        &mut self,
+        src: &mut u32,
+        is_word: bool,
+        has_len: bool,
+        upper_byte: u8,
+        end_or_len: u16,
+    ) {
+        let max_items = if has_len { usize::from(end_or_len) } else { 1024 };
+        for _ in 0..max_items {
+            if is_word {
+                let w = self.peek_word_68k(*src);
+                *src = src.wrapping_add(2);
+                if !has_len && w == end_or_len {
+                    break;
+                }
+                self.lspc.write_register(0x3C_0002, w);
+            } else {
+                let b = self.peek_byte_68k(*src);
+                *src = src.wrapping_add(1);
+                if !has_len && u16::from(b) == end_or_len {
+                    break;
+                }
+                let w = (u16::from(upper_byte) << 8) | u16::from(b);
+                self.lspc.write_register(0x3C_0002, w);
+            }
         }
     }
 
@@ -1575,5 +1788,41 @@ mod tests {
         assert!(!c.lspc.video_enabled);
         c.write_cd_reg_word(0x00FF_0118, 1); // REG_ENVIDEO = 1 -> video on
         assert!(c.lspc.video_enabled);
+    }
+
+    #[test]
+    fn mess_out_executes_direct_and_pointer_vram_commands_and_respects_busy_flag() {
+        let mut c = Console::new();
+        // Put a command list at $101000:
+        //   Cmd 1 ($0001, $15FF): byte mode, upper=$15, end code=$FF
+        //   Cmd 2 ($2002): VRAM_MOD = $20
+        //   Cmd 3 ($0003, $7104): VRAM_ADDR = $7104
+        //   Cmd 7 ($0007): inline bytes "HI" + $FF + $00 pad
+        //   Cmd C ($030C, $152A): repeat $152A three times
+        //   Cmd 0 ($0000): end
+        let list: &[u8] = &[
+            0x00, 0x01, 0x15, 0xFF, 0x20, 0x02, 0x00, 0x03, 0x71, 0x04, 0x00, 0x07, b'H', b'I',
+            0xFF, 0x00, 0x03, 0x0C, 0x15, 0x2A, 0x00, 0x00,
+        ];
+        c.work_ram[0x1000..0x1000 + list.len()].copy_from_slice(list);
+        // Queue pointer $00101000 in BIOS_MESS_BUFFER ($10FF00), set BIOS_MESS_POINT ($10FDBE) = $10FF04.
+        c.poke_long_68k(0x0010_FF00, 0x0010_1000);
+        c.poke_long_68k(0x0010_FDBE, 0x0010_FF04);
+
+        // When BIOS_MESS_BUSY ($10FDC2) is non-zero, MESS_OUT must leave the buffer untouched.
+        c.work_ram[0xFDC2] = 1;
+        c.execute_mess_out();
+        assert_eq!(c.peek_long_68k(0x0010_FDBE), 0x0010_FF04);
+        assert_eq!(c.lspc.vram_low[0x7104], 0);
+
+        // Clear busy flag and execute: VRAM tiles should be written and BIOS_MESS_POINT reset to $10FF00.
+        c.work_ram[0xFDC2] = 0;
+        c.execute_mess_out();
+        assert_eq!(c.peek_long_68k(0x0010_FDBE), 0x0010_FF00);
+        assert_eq!(c.lspc.vram_low[0x7104], 0x1500 | u16::from(b'H'));
+        assert_eq!(c.lspc.vram_low[0x7124], 0x1500 | u16::from(b'I'));
+        assert_eq!(c.lspc.vram_low[0x7144], 0x152A);
+        assert_eq!(c.lspc.vram_low[0x7164], 0x152A);
+        assert_eq!(c.lspc.vram_low[0x7184], 0x152A);
     }
 }

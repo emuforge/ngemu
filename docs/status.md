@@ -37,6 +37,6 @@ and what is missing here. Take a row out when a test shows that it is kept.
 ## Known gaps and guesses
 
 - **Encrypted cartridge ASICs (`docs/hw/cartridges.md`):** Proprietary ROM cipher ASICs (`CMC42`, `CMC50`, `SMA`, `PCM2`, `PVC` ROM encryption) are not implemented; unencrypted and decrypted MAME `.zip` sets and `.neo` files are supported directly.
-- **Built-in `MESS_OUT` and `CARD` (`docs/hw/bios.md`):** `MESS_OUT` (`$C004CE`) currently resets `BIOS_MESS_POINT` (`$10FDBE`) cleanly without executing custom fix-layer draw scripts; `CARD` (`$C00468`) reports basic status without a full card manager UI.
+- **Built-in `CARD` (`docs/hw/bios.md`):** `CARD` (`$C00468`) reports basic status without a full card manager UI.
 - **Neo Geo CD low-level LC8951/CDD timing (`docs/hw/cd.md`):** Built-in CD BIOS file loading is high-level and instant in `Fast` mode; authentic cycle-level LC8951/CDD sector streaming (required by custom non-BIOS loaders and for booting a developer's own CD BIOS dump) is simplified.
 - **System auto-repeat timers (`docs/hw/bios.md`):** `SYSTEM_IO` (`$C0044A`) writes edge-triggered repeat bits without full hold-delay auto-repeat counters in `$10FD99`/`$10FD9F`.
