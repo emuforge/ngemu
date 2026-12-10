@@ -40,7 +40,8 @@ backup RAM (`crates/ngemu-core/src/cd.rs`).
 Disc images (`.cue`/`.bin`, `.chd`, and `.zip`-wrapped images) are opened via
 `forge-disc`. On boot, the built-in CD BIOS reads `IPL.TXT` from the ISO-9660
 root directory (sector 16 PVD -> root directory records) and loads `.PRG`,
-`.A80`/`.ACM`/`.AAT` (PRG DRAM), `.SPR`/`.OBJ` (Sprite DRAM), `.PCM` (ADPCM
+`.A80`/`.ACM`/`.AAT` (PRG DRAM), `.SPR` (Sprite DRAM), `.OBJ` (per-sector
+zero-run RLE compressed sprites decompressed into Sprite DRAM), `.PCM` (ADPCM
 DRAM), `.FIX` (Fix DRAM), `.Z80` (Z80 DRAM), and `.PAT` (10-byte Z80 sound
 sample table patch records) files into the corresponding DRAM zones. Runtime
 `BIOSF_LOADFILE` / `BIOSF_LOADFILEX` parse each entry as a NUL-terminated 8.3

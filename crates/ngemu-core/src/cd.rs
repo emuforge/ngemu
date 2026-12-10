@@ -283,8 +283,12 @@ impl CdHardware {
                     self.prg_ram[off..end].copy_from_slice(&data[..end - off]);
                 }
             }
-            "SPR" | "OBJ" => {
+            "SPR" => {
                 self.write_spr_bytes(bank, offset, &data);
+            }
+            "OBJ" => {
+                let decompressed = decompress_obj(&data);
+                self.write_spr_bytes(bank, offset, &decompressed);
             }
             "PCM" => {
                 let base = usize::from(bank & 1) * 0x8_0000 + off;
@@ -660,6 +664,41 @@ pub(crate) fn write_spr_swapped(spr_ram: &mut [u8], base: usize, data: &[u8]) {
     }
 }
 
+/// Decompress a Neo Geo CD `.OBJ` RLE sprite file into raw `.SPR` bytes.
+///
+/// Each 2,048-byte CD sector begins with a 32-bit big-endian header whose low
+/// 16 bits hold `token_count - 1`. Each token is a 32-bit big-endian longword:
+/// non-zero values emit literally; `0x0000_0000` is followed by a 32-bit repeat
+/// count `cnt` and emits `cnt + 1` zero longwords.
+pub(crate) fn decompress_obj(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len().saturating_mul(2));
+    for sec in data.chunks(2048) {
+        if sec.len() < 4 {
+            break;
+        }
+        let tokens = usize::from(u16::from_be_bytes([sec[2], sec[3]])) + 1;
+        let mut pos = 4usize;
+        for _ in 0..tokens {
+            if pos + 4 > sec.len() {
+                break;
+            }
+            let v = u32::from_be_bytes([sec[pos], sec[pos + 1], sec[pos + 2], sec[pos + 3]]);
+            pos += 4;
+            if v == 0 && pos + 4 <= sec.len() {
+                let cnt = u32::from_be_bytes([sec[pos], sec[pos + 1], sec[pos + 2], sec[pos + 3]])
+                    as usize;
+                pos += 4;
+                // Cap per-run output so malformed inputs cannot allocate beyond 1 MiB bank.
+                let zeros = cnt.saturating_add(1).min(0x4_0000) * 4;
+                out.resize(out.len() + zeros, 0);
+            } else {
+                out.extend_from_slice(&v.to_be_bytes());
+            }
+        }
+    }
+    out
+}
+
 /// Apply 10-byte Neo Geo CD `.PAT` records to `z80_ram` (stopping at `zaddr == 0`).
 pub(crate) fn patch_z80_ram_from_pat(z80_ram: &mut [u8], data: &[u8], bank: u8, offset: u32) {
     let pcm_offset_words = ((usize::from(bank & 1) * 0x8_0000 + offset as usize) >> 8) as u16;
@@ -727,6 +766,21 @@ mod tests {
         let cd_row = [0xB1, 0xB0, 0xB3, 0xB2];
         write_spr_swapped(&mut spr_ram, 4, &cd_row);
         assert_eq!(&spr_ram[4..8], &[0xB0, 0xB1, 0xB2, 0xB3]);
+    }
+
+    #[test]
+    fn obj_rle_decompresses_sector_zero_runs_and_literals() {
+        let mut sec = vec![0u8; 2048];
+        // Header: 0x0001_0002 -> 3 tokens: zero-run(2 -> 3 zero longs), 0x11223344, 0x55667788
+        sec[0..4].copy_from_slice(&0x0001_0002u32.to_be_bytes());
+        sec[4..8].copy_from_slice(&0u32.to_be_bytes());
+        sec[8..12].copy_from_slice(&2u32.to_be_bytes());
+        sec[12..16].copy_from_slice(&0x1122_3344u32.to_be_bytes());
+        sec[16..20].copy_from_slice(&0x5566_7788u32.to_be_bytes());
+        let out = decompress_obj(&sec);
+        assert_eq!(out.len(), 20);
+        assert_eq!(&out[0..12], &[0u8; 12]);
+        assert_eq!(&out[12..20], &[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
     }
 
     #[test]

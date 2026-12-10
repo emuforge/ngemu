@@ -799,7 +799,11 @@ impl Console {
                                 }
                             }
                         }
-                        2 | 7 => cd.write_spr_bytes(bank, dst, &data),
+                        2 => cd.write_spr_bytes(bank, dst, &data),
+                        7 => {
+                            let decompressed = crate::cd::decompress_obj(&data);
+                            cd.write_spr_bytes(bank, dst, &decompressed);
+                        }
                         3 => {
                             let end = (off + data.len()).min(cd.z80_ram.len());
                             if off < end {
