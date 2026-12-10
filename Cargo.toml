@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "apps/*"]
 # An extra has its own workspace and lock file, so that it cannot change what
 # the standard build is made of.
 exclude = ["extras"]
@@ -21,6 +21,7 @@ forge-state = { git = "https://github.com/emuforge/forge", rev = "9acc346ac0fef2
 forge-z80 = { git = "https://github.com/emuforge/forge", rev = "9acc346ac0fef225291496e480fd5d2757222bb9" }
 forge-ym2149 = { git = "https://github.com/emuforge/forge", rev = "9acc346ac0fef225291496e480fd5d2757222bb9" }
 forge-disc = { git = "https://github.com/emuforge/forge", rev = "9acc346ac0fef225291496e480fd5d2757222bb9" }
+forge-firmware = { git = "https://github.com/emuforge/forge", rev = "9acc346ac0fef225291496e480fd5d2757222bb9" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

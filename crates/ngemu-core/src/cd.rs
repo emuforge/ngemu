@@ -10,6 +10,8 @@
 //! - ECMA-119 / ISO-9660 filesystem specification (Primary Volume Descriptor
 //!   at LBA 16, directory records).
 
+use std::sync::{Arc, Mutex};
+
 use forge_disc::{Disc, SECTOR, TrackKind};
 use forge_state::{StateIo, Stateful};
 use sha1::{Digest, Sha1};
@@ -28,9 +30,10 @@ pub const Z80_RAM_SIZE: usize = 64 * 1024;
 pub const CD_SRAM_SIZE: usize = 8 * 1024;
 
 /// Neo Geo CD / CDZ hardware state and loaded disc image.
+#[derive(Clone)]
 pub struct CdHardware {
-    /// Mounted disc image (`forge-disc`).
-    pub disc: Disc,
+    /// Mounted disc image (`forge-disc`), wrapped for cloneability in dev tools.
+    pub disc: Arc<Mutex<Disc>>,
     /// Lowercase hex SHA-1 title ID (hashed from ISO-9660 PVD + `IPL.TXT`).
     pub title_id: String,
     /// 2 MiB 68000 Program DRAM (`$000000–$1FFFFF`).
@@ -117,7 +120,7 @@ impl CdHardware {
         }
 
         Ok(Self {
-            disc,
+            disc: Arc::new(Mutex::new(disc)),
             title_id,
             prg_ram: vec![0u8; PRG_RAM_SIZE],
             spr_ram: vec![0u8; SPR_RAM_SIZE],
@@ -221,8 +224,11 @@ impl CdHardware {
 
     /// Parse `IPL.TXT` from the disc root and load all listed files into DRAM.
     pub fn load_ipl(&mut self) -> Result<(), String> {
-        let ipl_bytes = read_iso_file(&mut self.disc, "IPL.TXT")
-            .ok_or_else(|| "IPL.TXT not found on Neo Geo CD".to_string())?;
+        let ipl_bytes = {
+            let mut disc = self.disc.lock().expect("disc mutex");
+            read_iso_file(&mut disc, "IPL.TXT")
+        }
+        .ok_or_else(|| "IPL.TXT not found on Neo Geo CD".to_string())?;
         let text = String::from_utf8_lossy(&ipl_bytes);
         for raw_line in text.lines() {
             let line = raw_line.trim();
@@ -248,8 +254,11 @@ impl CdHardware {
     /// `.PAT`, `.OBJ`).
     pub fn load_named_file(&mut self, name: &str, bank: u8, offset: u32) -> Result<(), String> {
         let upper = name.trim().to_ascii_uppercase();
-        let data = read_iso_file(&mut self.disc, &upper)
-            .ok_or_else(|| format!("CD file not found: {upper}"))?;
+        let data = {
+            let mut disc = self.disc.lock().expect("disc mutex");
+            read_iso_file(&mut disc, &upper)
+        }
+        .ok_or_else(|| format!("CD file not found: {upper}"))?;
         let ext = upper.rsplit('.').next().unwrap_or("");
         let off = offset as usize;
 
@@ -319,11 +328,16 @@ impl CdHardware {
 
         match cmd {
             0x00 | 0x01 => {
-                if let Some(t) = self.disc.tracks().iter().find(|t| t.number == track)
-                    && t.kind == TrackKind::Audio
-                {
+                let found = {
+                    let disc = self.disc.lock().expect("disc mutex");
+                    disc.tracks()
+                        .iter()
+                        .find(|t| t.number == track && t.kind == TrackKind::Audio)
+                        .map(|t| t.start)
+                };
+                if let Some(start) = found {
                     self.cdda_track = track;
-                    self.cdda_lba = t.start;
+                    self.cdda_lba = start;
                     self.cdda_sector_off = 0;
                     self.cdda_buf_valid = false;
                     self.cdda_playing = true;
@@ -346,8 +360,8 @@ impl CdHardware {
             return (0, 0);
         }
         if !self.cdda_buf_valid {
-            let track_end = self
-                .disc
+            let mut disc = self.disc.lock().expect("disc mutex");
+            let track_end = disc
                 .tracks()
                 .iter()
                 .find(|t| t.number == self.cdda_track)
@@ -364,7 +378,7 @@ impl CdHardware {
                     return (0, 0);
                 }
             }
-            if self.disc.read(self.cdda_lba, &mut self.cdda_buf).is_err() {
+            if disc.read(self.cdda_lba, &mut self.cdda_buf).is_err() {
                 self.cdda_playing = false;
                 return (0, 0);
             }

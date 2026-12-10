@@ -79,6 +79,7 @@ pub struct Settings {
 }
 
 /// Active media loaded in the console.
+#[derive(Clone)]
 pub enum Media {
     /// No cartridge or disc loaded.
     None,
@@ -89,6 +90,7 @@ pub enum Media {
 }
 
 /// Complete SNK Neo Geo console state.
+#[derive(Clone)]
 pub struct Console {
     /// Active settings.
     pub settings: Settings,
@@ -164,8 +166,8 @@ pub struct Console {
     audio_out: Vec<i16>,
     /// Optional boundary-watcher tracking of bytes read from BIOS ROM (`forge-firmware`).
     record_bios_reads: bool,
-    /// Bytes read from `$C00000..` during a watched BIOS call.
-    bios_reads: Vec<u8>,
+    /// Addresses read from `$C00000..` during a watched BIOS call (for `forge-firmware`).
+    bios_reads: Vec<u32>,
 }
 
 impl Default for Console {
@@ -318,8 +320,8 @@ impl Console {
         self.bios_reads.clear();
     }
 
-    /// Take the bytes read from BIOS ROM since the last clear.
-    pub fn take_bios_reads(&mut self) -> Vec<u8> {
+    /// Take the BIOS ROM addresses read as data since the last clear.
+    pub fn take_bios_reads(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.bios_reads)
     }
 
@@ -749,7 +751,11 @@ impl Console {
     fn read_bios_byte(&mut self, off: u32) -> u8 {
         let b = self.read_bios_byte_raw(off);
         if self.record_bios_reads {
-            self.bios_reads.push(b);
+            let addr = 0x00C0_0000 + off;
+            // Record data reads (skip instruction fetches at/near current PC).
+            if addr != self.m68k.pc && addr != self.m68k.pc.wrapping_add(1) {
+                self.bios_reads.push(addr);
+            }
         }
         b
     }
