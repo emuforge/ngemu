@@ -1862,9 +1862,9 @@ impl Z80Bus for Z80View<'_> {
 }
 
 impl Stateful for Console {
-    /// Complete Neo Geo console savestate (version 1).
+    /// Complete Neo Geo console savestate (version 2; loads version 1 with `audio_phase = 0.0`).
     fn state(&mut self, io: &mut StateIo) {
-        io.section(*b"NGEM", 1, |io, _| {
+        io.section(*b"NGEM", 2, |io, ver| {
             self.m68k.state(io);
             self.z80.state(io);
             self.lspc.state(io);
@@ -1897,10 +1897,20 @@ impl Stateful for Console {
             if let Media::Cd(cd) = &mut self.media {
                 cd.state(io);
             }
+            if ver >= 2 {
+                let mut phase_bits = self.audio_phase.to_bits();
+                phase_bits.state(io);
+                if io.loading() {
+                    let phase = f64::from_bits(phase_bits);
+                    self.audio_phase =
+                        if phase.is_finite() && (0.0..1.0).contains(&phase) { phase } else { 0.0 };
+                }
+            } else if io.loading() {
+                self.audio_phase = 0.0;
+            }
             if io.loading() {
                 self.frame_m68k_start = self.m68k.cycles();
                 self.next_line_cycle = self.frame_m68k_start + M68K_CYCLES_PER_LINE;
-                self.audio_phase = 0.0;
                 self.audio_out.clear();
             }
         });
