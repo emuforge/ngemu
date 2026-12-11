@@ -19,7 +19,7 @@ on ngemu belongs in its compatibility database on emuforge.org, and never here.
 
 ## The app
 
-- **Standalone (`apps/ngemu`):** Desktop and Android app over `forge-app` with menu overlay, controls mapping, `System` (MVS/AES), `Region` (Auto/Japan/USA/Europe), `CD Speed` (Fast/CDZ 2x/CD 1x), and optional `CPU Speed` (Accurate/No Lag, via `extras/turbo`) settings, saves, ten savestate slots, screenshots, `--core` JSON protocol, and Linux desktop packaging.
+- **Standalone (`apps/ngemu`):** Desktop and Android app over `forge-app` with menu overlay, controls mapping, `System` (MVS/AES), `Region` (Auto/Japan/USA/Europe), `CD Speed` (Fast/CDZ 2x/CD 1x), and optional `CPU Speed` (Accurate/No Lag, via `extras/turbo`) settings, saves, ten savestate slots, screenshots, `--core` JSON protocol, and Linux, macOS, and Windows desktop packaging.
 - **Libretro (`apps/ngemu-libretro`):** `cdylib` core via `forge-libretro` over `ngemu::CORE`.
 - **WebAssembly (`apps/ngemu-wasm`):** `wasm32-unknown-unknown` build via `forge-wasm` over `ngemu::CORE`.
 - **Lab (`apps/ngemu-lab`):** `forge-sweep` compatibility runner with retail catalog (`games.tsv`).
