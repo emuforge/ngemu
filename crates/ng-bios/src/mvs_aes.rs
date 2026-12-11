@@ -174,6 +174,8 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.lsr_b_imm_d(4, 1);
     a.move_b_d_post(1, 1);
     a.dbra(0, "copy_dip_std");
+    a.move_w_imm_d(cd_svc::APPLY_SOFT_DIPS, 7);
+    a.trap(15);
 
     // Send sound command $03 (reset) to cartridge Z80 driver.
     a.move_b_imm_abs(0x03, 0x0032_0000);
@@ -437,25 +439,33 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     // Build BIOS_START_FLAG ($10FDB4) in D1: bit 0 = P1, bit 1 = P2.
     a.moveq(0, 1);
 
-    // P1 Start check: skip if P1 is already playing ($10FDB6 == 1) or MVS with 0 credits.
+    // P1 Start check: skip if P1 is already playing ($10FDB6 == 1) or MVS with 0 credits
+    // (unless Free Play DIP bit 6 in $300001 is active-low 0).
     a.btst_imm_d(0, 0);
     a.beq("sys_io_chk_p2s");
     a.cmpi_b_abs(0x01, 0x0010_FDB6);
     a.beq("sys_io_chk_p2s");
     a.tst_b_abs(0x0010_FD82);
     a.beq("sys_io_set_p1");
+    a.move_b_abs_d(0x0030_0001, 2); // REG_DIPSW bit 6 active-low = Free Play
+    a.btst_imm_d(6, 2);
+    a.beq("sys_io_set_p1");
     a.tst_b_abs(0x00D0_0034);
     a.beq("sys_io_chk_p2s");
     a.label("sys_io_set_p1");
     a.bset_imm_d(0, 1);
 
-    // P2 Start check: skip if P2 is already playing ($10FDB7 == 1) or MVS without credits.
+    // P2 Start check: skip if P2 is already playing ($10FDB7 == 1) or MVS without credits
+    // (unless Free Play DIP bit 6 in $300001 is active-low 0).
     a.label("sys_io_chk_p2s");
     a.btst_imm_d(2, 0);
     a.beq("sys_io_call_start");
     a.cmpi_b_abs(0x01, 0x0010_FDB7);
     a.beq("sys_io_call_start");
     a.tst_b_abs(0x0010_FD82);
+    a.beq("sys_io_set_p2");
+    a.move_b_abs_d(0x0030_0001, 2); // REG_DIPSW bit 6 active-low = Free Play
+    a.btst_imm_d(6, 2);
     a.beq("sys_io_set_p2");
     a.cmpi_b_abs(0x01, 0x0010_FD83);
     a.beq("sys_io_p2_usa_cred");
@@ -481,8 +491,11 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.jsr_abs(0x0000_0128); // Call cartridge PLAYER_START
 
     // On MVS, deduct 1 BCD credit per bit still set in BIOS_START_FLAG ($10FDB4),
-    // unless PLAYER_START already called CREDIT_DOWN ($C00456) directly.
+    // unless PLAYER_START already called CREDIT_DOWN ($C00456) directly or Free Play is on.
     a.tst_b_abs(0x0010_FD82);
+    a.beq("sys_io_done");
+    a.move_b_abs_d(0x0030_0001, 2); // REG_DIPSW bit 6 active-low = Free Play
+    a.btst_imm_d(6, 2);
     a.beq("sys_io_done");
     a.tst_b_abs(0x0010_FEF1);
     a.bne("sys_io_done");
@@ -546,6 +559,9 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.tst_b_abs(0x0010_FD82);
     a.beq("credit_ok");
     a.push_regs(0xC000); // Save D0-D1
+    a.move_b_abs_d(0x0030_0001, 0); // REG_DIPSW bit 6 active-low = Free Play
+    a.btst_imm_d(6, 0);
+    a.beq("cc_done");
     // P1: $D00034 vs $10FDB0
     a.move_b_abs_d(0x00D0_0034, 0);
     a.move_b_abs_d(0x0010_FDB0, 1);
@@ -584,6 +600,9 @@ pub fn build_mvs_aes_bios(is_mvs: bool, region: u8) -> Vec<u8> {
     a.beq("cd_ret");
     a.move_b_imm_abs(0x01, 0x0010_FEF1); // Record that CREDIT_DOWN ran directly
     a.push_regs(0xC000); // Save D0-D1
+    a.move_b_abs_d(0x0030_0001, 0); // REG_DIPSW bit 6 active-low = Free Play
+    a.btst_imm_d(6, 0);
+    a.beq("cd_done");
     a.move_b_imm_abs(0x00, 0x003A_001D); // REG_SRAMUNLOCK
     // P1
     a.move_b_abs_d(0x0010_FDB0, 1);

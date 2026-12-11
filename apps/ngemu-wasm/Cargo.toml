@@ -17,5 +17,5 @@ name = "ngemu_wasm"
 crate-type = ["cdylib"]
 
 [dependencies]
-ngemu = { path = "../ngemu", default-features = false, features = ["turbo"] }
+ngemu = { path = "../ngemu", default-features = false, features = ["turbo", "overscan", "audio_enhancements", "autofire", "hiscores"] }
 forge-wasm.workspace = true

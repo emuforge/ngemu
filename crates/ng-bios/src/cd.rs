@@ -40,6 +40,8 @@ pub mod cd_svc {
     pub const READ_CALENDAR: u16 = 0x0011;
     /// `CARD` ($C00468): execute Neo Geo memory card command (`$10FDC4` -> `$10FDC6`).
     pub const CARD_OP: u16 = 0x0012;
+    /// Apply configured BIOS soft DIP overrides (difficulty, blood/violence) to `$10FD8A..$10FD93`.
+    pub const APPLY_SOFT_DIPS: u16 = 0x0013;
 }
 
 /// Build our 512 KiB Neo Geo CD / CDZ 68000 BIOS image for `region`
@@ -227,6 +229,8 @@ pub fn build_cd_bios(region: u8) -> Vec<u8> {
     a.lsr_b_imm_d(4, 1);
     a.move_b_d_post(1, 1);
     a.dbra(0, "cd_copy_dip_std");
+    a.move_w_imm_d(cd_svc::APPLY_SOFT_DIPS, 7);
+    a.trap(15);
 
     // Start game USER ($000122) with request 0 (Init).
     a.move_b_imm_abs(0x00, 0x0010_FDAE);

@@ -69,8 +69,77 @@ pub enum CdSpeed {
     Cd1x = 2,
 }
 
-/// User-configurable Neo Geo machine settings.
+/// Neo Geo CD console hardware model selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum CdModel {
+    /// Automatic CD model selection (default).
+    #[default]
+    Auto = 0,
+    /// Original Japanese Neo Geo CD front-loading tray model (1x drive).
+    FrontLoader = 1,
+    /// Standard Neo Geo CD top-loading model (1x drive).
+    TopLoader = 2,
+    /// Neo Geo CDZ (2x drive + expanded cache).
+    Cdz = 3,
+}
+
+/// Built-in BIOS soft DIP difficulty override (`$10FD8A..$10FD93`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum Difficulty {
+    /// Level 4 (Normal) / leave cartridge default soft DIP untouched.
+    #[default]
+    Default = 0,
+    /// Level 1 (Easiest).
+    Level1 = 1,
+    /// Level 2.
+    Level2 = 2,
+    /// Level 3.
+    Level3 = 3,
+    /// Level 5.
+    Level5 = 4,
+    /// Level 6.
+    Level6 = 5,
+    /// Level 7.
+    Level7 = 6,
+    /// Level 8 (Hardest).
+    Level8 = 7,
+}
+
+impl Difficulty {
+    /// Target 0-based Neo Geo difficulty level (`0` = Level 1 .. `7` = Level 8),
+    /// or `None` when set to [`Self::Default`].
+    #[must_use]
+    pub const fn level_index(self) -> Option<usize> {
+        match self {
+            Self::Default => None,
+            Self::Level1 => Some(0),
+            Self::Level2 => Some(1),
+            Self::Level3 => Some(2),
+            Self::Level5 => Some(4),
+            Self::Level6 => Some(5),
+            Self::Level7 => Some(6),
+            Self::Level8 => Some(7),
+        }
+    }
+}
+
+/// Built-in BIOS soft DIP blood / violence override (`$10FD8A..$10FD93`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum BloodViolence {
+    /// Keep the cartridge's region default.
+    #[default]
+    Default = 0,
+    /// Force blood / violence On (uncensored) where the cartridge defines it.
+    On = 1,
+    /// Force blood / violence Off (censored) where the cartridge defines it.
+    Off = 2,
+}
+
+/// User-configurable Neo Geo machine settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     /// MVS arcade vs AES home console mode for cartridges.
     pub system: SystemMode,
@@ -78,6 +147,31 @@ pub struct Settings {
     pub region: Region,
     /// CD drive speed (applies to Neo Geo CD / CDZ images).
     pub cd_speed: CdSpeed,
+    /// Neo Geo CD hardware model (Auto, Front Loader, Top Loader, CDZ).
+    pub cd_model: CdModel,
+    /// MVS hardware DIP 7 (bit 6, active-low) Free Play mode.
+    pub free_play: bool,
+    /// Built-in BIOS soft DIP difficulty override.
+    pub difficulty: Difficulty,
+    /// Built-in BIOS soft DIP blood / violence override.
+    pub blood_violence: BloodViolence,
+    /// Whether the 2 KiB Neo Geo memory card is inserted on cartridge systems.
+    pub memcard_inserted: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            system: SystemMode::default(),
+            region: Region::default(),
+            cd_speed: CdSpeed::default(),
+            cd_model: CdModel::default(),
+            free_play: false,
+            difficulty: Difficulty::default(),
+            blood_violence: BloodViolence::default(),
+            memcard_inserted: true,
+        }
+    }
 }
 
 /// General hardware timing and sprite-limit overrides exposed as a plug point
@@ -198,6 +292,8 @@ pub struct Console {
     ym_cycle_rem: u64,
     /// Stereo interleaved `i16` audio samples produced for the current frame.
     audio_out: Vec<i16>,
+    /// CDDA stereo mix gain in percent (`0..=200`, `100` = stock unity gain).
+    cdda_volume: u16,
     /// Optional boundary-watcher tracking of bytes read from BIOS ROM (`forge-firmware`).
     record_bios_reads: bool,
     /// Addresses read from `$C00000..` during a watched BIOS call (for `forge-firmware`).
@@ -256,6 +352,7 @@ impl Console {
             audio_phase: 0.0,
             ym_cycle_rem: 0,
             audio_out: Vec::with_capacity(2048),
+            cdda_volume: 100,
             record_bios_reads: false,
             bios_reads: Vec::new(),
         }
@@ -341,6 +438,20 @@ impl Console {
         self.m68k_extra_vblank_cycles =
             limits.m68k_extra_vblank_cycles.min(M68K_CYCLES_PER_FRAME * 8);
         self.lspc.set_max_sprites_per_line(limits.max_sprites_per_line.clamp(1, MAX_SPRITES));
+    }
+
+    /// Return the active CDDA audio mix volume percentage (`0..=200`, stock `100`).
+    #[inline(always)]
+    #[must_use]
+    pub const fn cdda_volume(&self) -> u16 {
+        self.cdda_volume
+    }
+
+    /// Set the CDDA stereo mix volume percentage (`0..=200`, stock `100`).
+    ///
+    /// At `100`, CDDA samples are mixed with zero scaling overhead.
+    pub fn set_cdda_volume(&mut self, percent: u16) {
+        self.cdda_volume = percent.min(200);
     }
 
     /// Cycle budget for the current LSPC2 scanline (includes any extra VBlank
@@ -495,7 +606,12 @@ impl Console {
             Region::Europe => "Europe",
         };
         match &self.media {
-            Media::Cd(_) => format!("Neo Geo CD ({region})"),
+            Media::Cd(_) => match self.settings.cd_model {
+                CdModel::Auto => format!("Neo Geo CD ({region})"),
+                CdModel::FrontLoader => format!("Neo Geo CD Front Loader ({region})"),
+                CdModel::TopLoader => format!("Neo Geo CD Top Loader ({region})"),
+                CdModel::Cdz => format!("Neo Geo CDZ ({region})"),
+            },
             Media::Cart(cart) => {
                 let mode = match self.settings.system {
                     SystemMode::Mvs => "MVS",
@@ -787,7 +903,12 @@ impl Console {
                             let (yl, yr) =
                                 self.ym.step_sample_opts(&cd.pcm_ram, &[], true, ssg_clocks);
                             ssg_clocks = 0;
-                            let (cl, cr) = cd.next_cdda_sample();
+                            let (mut cl, mut cr) = cd.next_cdda_sample();
+                            if self.cdda_volume != 100 {
+                                let vol = i32::from(self.cdda_volume);
+                                cl = ((i32::from(cl) * vol) / 100).clamp(-32768, 32767) as i16;
+                                cr = ((i32::from(cr) * vol) / 100).clamp(-32768, 32767) as i16;
+                            }
                             let ml = (i32::from(yl) + i32::from(cl)).clamp(-32768, 32767) as i16;
                             let mr = (i32::from(yr) + i32::from(cr)).clamp(-32768, 32767) as i16;
                             self.audio_out.push(ml);
@@ -833,6 +954,7 @@ impl Console {
                 }
             }
             cd_svc::CARD_OP => self.execute_card_op(),
+            cd_svc::APPLY_SOFT_DIPS => self.apply_soft_dip_overrides(),
             cd_svc::BOOT_IPL => {
                 if let Media::Cd(cd) = &mut self.media {
                     let _ = cd.load_ipl();
@@ -964,6 +1086,10 @@ impl Console {
         const BIOS_CARD_SUB: u32 = 0x0010_FDD0;
 
         let cmd = self.peek_byte_68k(BIOS_CARD_COMMAND);
+        if !self.is_cd() && !self.settings.memcard_inserted {
+            self.poke_byte_68k(BIOS_CARD_ANSWER, 0x80); // Card not inserted
+            return;
+        }
         let formatted = &self.memcard[0..7] == b"NEO-GEO";
         let answer: u8 = match cmd {
             // 0: Format memory card
@@ -1056,6 +1182,102 @@ impl Console {
 
     fn find_free_memcard_slot(&self) -> Option<usize> {
         (0..28usize).find(|&slot| self.memcard[0x0040 + slot * 4 + 3] == 0)
+    }
+
+    /// Apply configured built-in BIOS soft DIP overrides (`difficulty` and `blood_violence`) to
+    /// `$10FD8A..$10FD93` by parsing the cartridge's documented 12-byte ASCII Soft DIP menu table.
+    ///
+    /// Strict zero-cost no-op when both settings are at their defaults.
+    pub(crate) fn apply_soft_dip_overrides(&mut self) {
+        if self.settings.difficulty == Difficulty::Default
+            && self.settings.blood_violence == BloodViolence::Default
+        {
+            return;
+        }
+        let dip_ptr_addr: u32 = match self.settings.region {
+            Region::Japan => 0x0000_0116,
+            Region::Usa => 0x0000_011A,
+            Region::Europe => 0x0000_011E,
+        };
+        let dip_ptr = self.peek_long_68k(dip_ptr_addr) & 0x00FF_FFFF;
+        if dip_ptr == 0 || dip_ptr >= 0x0020_0000 {
+            return;
+        }
+
+        let mut str_ptr = dip_ptr.wrapping_add(32);
+        for slot in 0..10u32 {
+            let raw = self.peek_byte_68k(dip_ptr.wrapping_add(22 + slot));
+            let count = usize::from(raw & 0x0F);
+            if count == 0 {
+                continue;
+            }
+            let option_label = self.read_ascii_12(str_ptr);
+            str_ptr = str_ptr.wrapping_add(12);
+            let mut choices = Vec::with_capacity(count);
+            for _ in 0..count {
+                choices.push(self.read_ascii_12(str_ptr));
+                str_ptr = str_ptr.wrapping_add(12);
+            }
+
+            if let Some(level) = self.settings.difficulty.level_index()
+                && (option_label.contains("DIFFICULT") || option_label.contains("LEVEL"))
+            {
+                let digit = char::from(b'1' + (level as u8));
+                let chosen = choices
+                    .iter()
+                    .position(|c| c.contains(digit))
+                    .unwrap_or_else(|| level.min(count - 1));
+                self.poke_byte_68k(0x0010_FD8A + slot, chosen as u8);
+                continue;
+            }
+
+            if self.settings.blood_violence != BloodViolence::Default
+                && (option_label.contains("BLOOD")
+                    || option_label.contains("VIOLENC")
+                    || option_label.contains("GORE"))
+            {
+                let chosen = match self.settings.blood_violence {
+                    BloodViolence::On => choices
+                        .iter()
+                        .position(|c| {
+                            let t = c.trim();
+                            t == "ON"
+                                || t == "YES"
+                                || t == "RED"
+                                || t == "HIGH"
+                                || t.contains("WITH ")
+                                || t == "WITH"
+                        })
+                        .unwrap_or(0),
+                    BloodViolence::Off => choices
+                        .iter()
+                        .position(|c| {
+                            let t = c.trim();
+                            t == "OFF"
+                                || t == "NO"
+                                || t == "WHITE"
+                                || t == "MILD"
+                                || t.contains("WITHOUT")
+                        })
+                        .unwrap_or_else(|| (count - 1).min(1)),
+                    BloodViolence::Default => continue,
+                };
+                self.poke_byte_68k(0x0010_FD8A + slot, chosen as u8);
+            }
+        }
+    }
+
+    fn read_ascii_12(&self, addr: u32) -> String {
+        let mut s = String::with_capacity(12);
+        for i in 0..12u32 {
+            let b = self.peek_byte_68k(addr.wrapping_add(i));
+            if (0x20..0x7F).contains(&b) {
+                s.push((b as char).to_ascii_uppercase());
+            } else {
+                s.push(' ');
+            }
+        }
+        s
     }
 
     /// Execute the Neo Geo BIOS `MESS_OUT` (`$C004CE`) VRAM command queue from
@@ -1397,6 +1619,9 @@ impl Console {
         // Bits 5..4: 00 = memory card inserted (11 = removed).
         // Bits 3..0: P2 Select, P2 Start, P1 Select, P1 Start (active-low).
         let mut v: u8 = if self.is_mvs() { 0x8F } else { 0x0F };
+        if !self.is_cd() && !self.settings.memcard_inserted {
+            v |= 0x30;
+        }
         if self.pads[0].start() {
             v &= !0x01;
         }
@@ -1554,6 +1779,8 @@ impl M68kView<'_> {
             0x300000..=0x31FFFF => {
                 if a & 1 == 0 {
                     self.console.pads[0].cnt_byte()
+                } else if self.console.is_mvs() && self.console.settings.free_play {
+                    !0x40 // Hardware DIP 7 (bit 6, active-low) = Free Play ON
                 } else {
                     0xFF // Hardware DIP switches (all OFF)
                 }
@@ -1595,13 +1822,10 @@ impl M68kView<'_> {
                         0xFF
                     }
                 }
-                _ => {
-                    if a & 1 != 0 {
-                        self.console.memcard[((a >> 1) as usize) & 0x07FF]
-                    } else {
-                        0xFF
-                    }
+                _ if self.console.settings.memcard_inserted && (a & 1 != 0) => {
+                    self.console.memcard[((a >> 1) as usize) & 0x07FF]
                 }
+                _ => 0xFF,
             },
             0xC00000..=0xCFFFFF => self.console.read_bios_byte(a - 0xC00000),
             0xD00000..=0xDFFFFF if self.console.is_mvs() => {
@@ -1726,7 +1950,10 @@ impl M68kView<'_> {
                         Media::Cd(cd) => {
                             cd.backup_ram[((a >> 1) as usize) & 0x1FFF] = val;
                         }
-                        _ if !self.console.card_lock1 && !self.console.card_lock2 => {
+                        _ if self.console.settings.memcard_inserted
+                            && !self.console.card_lock1
+                            && !self.console.card_lock2 =>
+                        {
                             self.console.memcard[((a >> 1) as usize) & 0x07FF] = val;
                         }
                         _ => {}
@@ -2840,5 +3067,89 @@ mod tests {
         c.set_hardware_limits(turbo);
         assert!(c.load_state(&saved).is_ok());
         assert_eq!(c.hardware_limits(), turbo);
+    }
+
+    #[test]
+    fn free_play_dip_and_memcard_insertion_reflect_on_hardware_registers() {
+        let mut c = Console::new();
+        assert!(!c.settings.free_play);
+        assert!(c.settings.memcard_inserted);
+
+        // Stock MVS hardware DIP register ($300001) reads 0xFF; Free Play clears bit 6 (active-low).
+        let stock_dip = M68kView { console: &mut c }.read_byte(0x0030_0001, 0);
+        assert_eq!(stock_dip, 0xFF);
+        assert_eq!(c.read_status_b() & 0x30, 0x00);
+
+        c.settings.free_play = true;
+        let fp_dip = M68kView { console: &mut c }.read_byte(0x0030_0001, 0);
+        assert_eq!(fp_dip, 0xBF);
+
+        // Removing the memory card sets status bits 5..4 to 11 and returns $80 from CARD op.
+        c.settings.memcard_inserted = false;
+        assert_eq!(c.read_status_b() & 0x30, 0x30);
+        c.poke_byte_68k(0x0010_FDC4, 0); // CARD format
+        c.execute_card_op();
+        assert_eq!(c.peek_byte_68k(0x0010_FDC6), 0x80);
+    }
+
+    #[test]
+    fn soft_dip_overrides_patch_difficulty_and_blood_from_cartridge_table() {
+        let mut c = Console::new();
+        // Build a synthetic soft DIP table in work RAM at $102000 and point USA header ($00011A)
+        // via CD/RAM-backed peek. Use a tiny cartridge P-ROM image mapped at $000000.
+        let mut p_rom = vec![0u8; 0x1000];
+        let table_off = 0x0400usize;
+        p_rom[0x011A..0x011E].copy_from_slice(&(table_off as u32).to_be_bytes());
+        // 16-byte title + 6 special bytes
+        p_rom[table_off..table_off + 16].copy_from_slice(b"TEST GAME       ");
+        // Standard DIP 0: default=3 (Level 4), count=8 -> 0x38
+        // Standard DIP 1: default=0 (ON), count=2 -> 0x02
+        p_rom[table_off + 22] = 0x38;
+        p_rom[table_off + 23] = 0x02;
+        let mut cur = table_off + 32;
+        let mut push12 = |s: &[u8; 12]| {
+            p_rom[cur..cur + 12].copy_from_slice(s);
+            cur += 12;
+        };
+        push12(b"DIFFICULTY  ");
+        push12(b"LEVEL-1     ");
+        push12(b"LEVEL-2     ");
+        push12(b"LEVEL-3     ");
+        push12(b"LEVEL-4     ");
+        push12(b"LEVEL-5     ");
+        push12(b"LEVEL-6     ");
+        push12(b"LEVEL-7     ");
+        push12(b"LEVEL-8     ");
+        push12(b"BLOOD       ");
+        push12(b"ON          ");
+        push12(b"OFF         ");
+
+        let cart = Cartridge {
+            title_id: "test".into(),
+            board: Board::Standard,
+            ngh_id: 0x0001,
+            p_rom,
+            s_rom: Vec::new(),
+            m_rom: Vec::new(),
+            c_tiles: Vec::new(),
+            v_rom_a: Vec::new(),
+            v_rom_b: Vec::new(),
+        };
+        c.media = Media::Cart(Arc::new(cart));
+        c.bios_vectors = false;
+        c.work_ram[0xFD8A] = 3; // Level 4
+        c.work_ram[0xFD8B] = 0; // Blood ON
+
+        // Defaults leave soft DIP RAM untouched.
+        c.apply_soft_dip_overrides();
+        assert_eq!(c.work_ram[0xFD8A], 3);
+        assert_eq!(c.work_ram[0xFD8B], 0);
+
+        // Override to Level 8 + Blood Off.
+        c.settings.difficulty = Difficulty::Level8;
+        c.settings.blood_violence = BloodViolence::Off;
+        c.apply_soft_dip_overrides();
+        assert_eq!(c.work_ram[0xFD8A], 7);
+        assert_eq!(c.work_ram[0xFD8B], 1);
     }
 }

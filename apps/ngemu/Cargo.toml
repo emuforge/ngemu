@@ -13,16 +13,26 @@ publish.workspace = true
 workspace = true
 
 [features]
-default = ["activity", "turbo"]
+default = ["activity", "turbo", "overscan", "audio_enhancements", "autofire", "hiscores"]
 # Android's entry point (`android_main`), for this app's own APK. A front end that links several
 # cores into one library has its own, and turns this off (`default-features = false`).
 activity = []
 # The extra extras/turbo: live-toggleable "CPU Speed" ("Accurate" / "No Lag") setting.
 # Without it, stock 12 MHz / 96 sprites-per-line Neo Geo hardware is all there is.
 turbo = ["dep:ngemu-turbo"]
+# Optional horizontal side overscan cropping (320x224 -> 304x224) via `forge-extra-overscan`.
+overscan = ["dep:forge-extra-overscan"]
+# Optional arcade cabinet warm audio low-pass filter and CDDA volume mix control.
+audio_enhancements = []
+# Optional arcade combo macros (L2=A+B, R2=C+D, L3=A+B+C) and rapid-fire via `forge-extra-autofire`.
+autofire = ["dep:forge-extra-autofire"]
+# Optional high-score / NVRAM persistence control.
+hiscores = []
 
 [dependencies]
 forge-app.workspace = true
 forge-disc.workspace = true
+forge-extra-overscan = { workspace = true, optional = true }
+forge-extra-autofire = { workspace = true, optional = true }
 ngemu-core = { path = "../../crates/ngemu-core" }
 ngemu-turbo = { path = "../../extras/turbo", optional = true }

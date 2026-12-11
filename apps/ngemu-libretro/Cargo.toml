@@ -17,5 +17,5 @@ name = "ngemu_libretro"
 crate-type = ["cdylib"]
 
 [dependencies]
-ngemu = { path = "../ngemu", default-features = false, features = ["turbo"] }
+ngemu = { path = "../ngemu", default-features = false, features = ["turbo", "overscan", "audio_enhancements", "autofire", "hiscores"] }
 forge-libretro.workspace = true
