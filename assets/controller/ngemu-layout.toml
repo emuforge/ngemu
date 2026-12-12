@@ -1,0 +1,160 @@
+version = 1
+emulator = "ngemu"
+viewbox = [400, 260]
+
+[[control]]
+id = "up"
+label = "Stick Up"
+group = "dpad"
+shape = "dpad_arm"
+x = 0.240
+y = 0.515
+r = 0.028
+analog = false
+
+[[control]]
+id = "down"
+label = "Stick Down"
+group = "dpad"
+shape = "dpad_arm"
+x = 0.240
+y = 0.746
+r = 0.028
+analog = false
+
+[[control]]
+id = "left"
+label = "Stick Left"
+group = "dpad"
+shape = "dpad_arm"
+x = 0.165
+y = 0.631
+r = 0.028
+analog = false
+
+[[control]]
+id = "right"
+label = "Stick Right"
+group = "dpad"
+shape = "dpad_arm"
+x = 0.315
+y = 0.631
+r = 0.028
+analog = false
+
+[[control]]
+id = "A"
+label = "A"
+group = "face"
+shape = "circle"
+x = 0.515
+y = 0.700
+r = 0.040
+analog = false
+
+[[control]]
+id = "B"
+label = "B"
+group = "face"
+shape = "circle"
+x = 0.620
+y = 0.615
+r = 0.040
+analog = false
+
+[[control]]
+id = "C"
+label = "C"
+group = "face"
+shape = "circle"
+x = 0.730
+y = 0.569
+r = 0.040
+analog = false
+
+[[control]]
+id = "D"
+label = "D"
+group = "face"
+shape = "circle"
+x = 0.845
+y = 0.562
+r = 0.040
+analog = false
+
+[[control]]
+id = "select"
+label = "Select"
+group = "center"
+shape = "pill"
+x = 0.418
+y = 0.363
+w = 0.085
+h = 0.050
+analog = false
+
+[[control]]
+id = "start"
+label = "Start"
+group = "center"
+shape = "pill"
+x = 0.533
+y = 0.363
+w = 0.085
+h = 0.050
+analog = false
+
+[[control]]
+id = "coin"
+label = "Coin"
+group = "shoulder"
+shape = "rect"
+x = 0.185
+y = 0.254
+w = 0.110
+h = 0.069
+analog = false
+
+[[control]]
+id = "service"
+label = "Service"
+group = "shoulder"
+shape = "rect"
+x = 0.315
+y = 0.254
+w = 0.110
+h = 0.069
+analog = false
+
+[[control]]
+id = "macro_ab"
+label = "A+B"
+group = "shoulder"
+shape = "rect"
+x = 0.635
+y = 0.254
+w = 0.100
+h = 0.069
+analog = false
+
+[[control]]
+id = "macro_cd"
+label = "C+D"
+group = "shoulder"
+shape = "rect"
+x = 0.750
+y = 0.254
+w = 0.100
+h = 0.069
+analog = false
+
+[[control]]
+id = "macro_abc"
+label = "A+B+C"
+group = "shoulder"
+shape = "rect"
+x = 0.865
+y = 0.254
+w = 0.100
+h = 0.069
+analog = false

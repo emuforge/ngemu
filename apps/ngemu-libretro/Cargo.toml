@@ -18,4 +18,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 ngemu = { path = "../ngemu", default-features = false, features = ["turbo", "overscan", "audio_enhancements", "autofire", "hiscores"] }
+ngemu-core = { path = "../../crates/ngemu-core" }
+forge-c.workspace = true
+forge-disc.workspace = true
 forge-libretro.workspace = true
