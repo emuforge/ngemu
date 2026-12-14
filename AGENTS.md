@@ -13,8 +13,10 @@ the [rules](https://github.com/emuforge/harness/blob/main/guides/rules.md),
 and [cores and front ends](https://github.com/emuforge/harness/blob/main/guides/frontends.md).
 They all hold here. MUST, SHOULD and MAY are used as in RFC 2119.
 
-- `docs/status.md` says what works, `docs/features.md` which features there are,
-  and `ROADMAP.md` what comes next. Keep them true.
+- Keep `docs/` (including `docs/using.md`, `docs/status.md`, `docs/features.md`,
+  `docs/development.md`, `docs/releasing.md`, `docs/releases.md`, `docs/architecture.md`,
+  `docs/savestates.md`, `docs/hw/*.md`, and `ROADMAP.md`) in sync with code changes in the same
+  piece of work. Always update `docs/releases.md` on `main` before cutting a version tag.
 - `ATTRIBUTION.md` names the public documentation, data sheets, and test suites
   this rests on, and what was not used.
 
