@@ -19,6 +19,6 @@ firmware = ["dep:forge-firmware"]
 [dependencies]
 forge-disc.workspace = true
 forge-firmware = { workspace = true, optional = true }
+forge-ng-bios.workspace = true
 forge-state.workspace = true
-ng-bios = { path = "../../crates/ng-bios" }
 ngemu-core = { path = "../../crates/ngemu-core" }

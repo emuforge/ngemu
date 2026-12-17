@@ -221,7 +221,7 @@ impl CdHardware {
             0 => {
                 let idx = (usize::from(self.spr_bank & 3) * 0x10_0000 + o) ^ 1;
                 self.spr_ram[idx] = val;
-                ng_video::pack_sprite_row_at(&self.spr_ram, &mut self.spr_tiles_packed, idx);
+                forge_ng_video::pack_sprite_row_at(&self.spr_ram, &mut self.spr_tiles_packed, idx);
             }
             1 => {
                 if o & 1 != 0 {
@@ -340,7 +340,7 @@ impl CdHardware {
     pub fn write_spr_bytes(&mut self, bank: u8, offset: u32, data: &[u8]) {
         let base = usize::from(bank & 3) * 0x10_0000 + offset as usize;
         write_spr_swapped(&mut self.spr_ram, base, data);
-        ng_video::pack_sprite_tile_range(
+        forge_ng_video::pack_sprite_tile_range(
             &self.spr_ram,
             &mut self.spr_tiles_packed,
             base,
@@ -599,7 +599,7 @@ impl Stateful for CdHardware {
                 self.cdda_sector_off = (off as usize).min(SECTOR - 4);
                 self.cdda_buf_valid = false;
                 self.fix_ram_nonempty = self.fix_ram.iter().any(|&b| b != 0);
-                ng_video::pack_sprite_tile_range(
+                forge_ng_video::pack_sprite_tile_range(
                     &self.spr_ram,
                     &mut self.spr_tiles_packed,
                     0,

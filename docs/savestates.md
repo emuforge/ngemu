@@ -22,10 +22,10 @@ in fixed order:
 | Order | Tag | Nesting | Version | Owning crate | Contents |
 |---|---|---|---|---|---|
 | 1 | `NGEM` | Top-level | 2 | `ngemu-core` | Outer machine container; wraps sections 2 through 7 plus inline console RAM, latches, sound latches, watchdog, and audio resampler phase |
-| 2 | `M68K` | Inside `NGEM` | 1 | `ng-m68000` | `D0..D7`, `A0..A6`, `USP`, `SSP`, `PC`, `SR`, `stopped`, `prev_ipl`, `nmi_pending`, `cycles`, `current_ir` |
+| 2 | `M68K` | Inside `NGEM` | 2 | `forge-m68000` | `D0..D7`, `A0..A6`, `USP`, `SSP`, `PC`, `SR`, `stopped`, `prev_ipl`, `nmi_pending`, `cycles`, `current_ir`, optional `irq_sample` (v1 backward-compatible) |
 | 3 | `Z80 ` | Inside `NGEM` | 1 | `forge-z80` | Z80 main/alternate registers, `IX`/`IY`/`SP`/`PC`, `I`/`R`, `IFF1`/`IFF2`, `IM`, `halted`, `ei_delay`, cycle counter |
-| 4 | `LSPC` | Inside `NGEM` | 1 | `ng-video` | 64 KiB lower VRAM (`vram_low`), 4 KiB upper VRAM (`vram_high`), dual 8 KiB palette banks, VRAM address/modulo/read buffer, palette bank, shadow flag, auto-animation state, 32-bit pixel timer, pending VBlank/timer IRQs, scanline counter, sprite/fix/video/BIOS-fix enables |
-| 5 | `2610` | Inside `NGEM` | 1 | `ng-ym2610` | Inline `forge-ym2149` SSG state (16 registers, prescaler, tone/noise/envelope counters, LFSR, I/O ports), YM2610 port A/B addresses, status0/1, EOS flag mask (`$1C`), Timers A/B, CH2 3-slot frequencies, LFO, EG prescaler, 4 FM channels (4 operators each), 6 ADPCM-A channels, 1 ADPCM-B channel |
+| 4 | `LSPC` | Inside `NGEM` | 1 | `forge-ng-video` | 64 KiB lower VRAM (`vram_low`), 4 KiB upper VRAM (`vram_high`), dual 8 KiB palette banks, VRAM address/modulo/read buffer, palette bank, shadow flag, auto-animation state, 32-bit pixel timer, pending VBlank/timer IRQs, scanline counter, sprite/fix/video/BIOS-fix enables |
+| 5 | `2610` | Inside `NGEM` | 1 | `forge-ym2610` | Inline `forge-ym2149` SSG state (16 registers, prescaler, tone/noise/envelope counters, LFSR, I/O ports), YM2610 port A/B addresses, status0/1, EOS flag mask (`$1C`), Timers A/B, CH2 3-slot frequencies, LFO, EG prescaler, 4 FM channels (4 operators each), 6 ADPCM-A channels, 1 ADPCM-B channel |
 | 6 | `RTC ` | Inside `NGEM` | 1 | `ngemu-core` | NEC uPD4990A command/shift registers, clock/strobe edge trackers, `data_out`, `tp`, elapsed seconds, and sub-frame counter |
 | 7 | `NGCD` | Inside `NGEM` *(CD only)* | 1 | `ngemu-core` | 2 MiB PRG RAM, 4 MiB SPR RAM, 1 MiB PCM RAM, 128 KiB FIX RAM, 64 KiB Z80 RAM, 8 KiB CD backup RAM, upload zone, SPR/PCM banks, Z80 reset/bus flags, `NEO-GRC` IRQ mask/pending, LC8953 DMA registers, LC8951 CDC registers, CDD status/command state, CDDA playback track/LBA/offset/loop/pause state |
 

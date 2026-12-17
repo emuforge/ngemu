@@ -218,7 +218,7 @@ impl Cartridge {
             let _ = write!(&mut title_id, "{b:02x}");
         }
 
-        let c_tiles = ng_video::pack_sprite_tiles(&c_rom);
+        let c_tiles = forge_ng_video::pack_sprite_tiles(&c_rom);
         Self { p_rom, s_rom, m_rom, v_rom_a, v_rom_b, c_tiles, board, ngh_id, title_id }
     }
 

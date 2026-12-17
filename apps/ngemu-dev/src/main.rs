@@ -822,9 +822,9 @@ fn cmd_compare(args: &[String]) -> Result<(), DevErr> {
     }
     let console = load_console(&opts)?;
     let ours: std::sync::Arc<[u8]> = if console.is_cd() {
-        ng_bios::build_cd_bios(opts.settings.region as u8).into()
+        forge_ng_bios::build_cd_bios(opts.settings.region as u8).into()
     } else {
-        ng_bios::build_mvs_aes_bios(
+        forge_ng_bios::build_mvs_aes_bios(
             opts.settings.system == SystemMode::Mvs,
             opts.settings.region as u8,
         )

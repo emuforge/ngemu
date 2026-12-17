@@ -13,11 +13,11 @@ workspace = true
 
 [dependencies]
 forge-disc.workspace = true
+forge-m68000.workspace = true
+forge-ng-bios.workspace = true
+forge-ng-video.workspace = true
 forge-state.workspace = true
+forge-ym2610.workspace = true
 forge-z80.workspace = true
 forge-zip.workspace = true
-ng-bios = { path = "../ng-bios" }
-ng-m68000 = { path = "../ng-m68000" }
-ng-video = { path = "../ng-video" }
-ng-ym2610 = { path = "../ng-ym2610" }
 sha1 = "0.10"

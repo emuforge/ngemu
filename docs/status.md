@@ -8,13 +8,13 @@ on ngemu belongs in the
 
 | Subsystem | Crate | State |
 |---|---|---|
-| MC68000 CPU | `crates/ng-m68000` | Working: full 68000 instruction set and exception frames; verified against `SingleStepTests/m68000` |
+| MC68000 CPU | `forge-m68000` (in `forge`) | Working: full 68000 instruction set and exception frames; verified against `SingleStepTests/m68000` |
 | Z80 sound CPU | `forge-z80` (in `ngemu-core`) | Working: 4 MHz Z80 with 4 switchable M1 banks (cartridge) or 64 KiB Z80 RAM (CD), 68k-Z80 latch, and NMI handshaking |
-| LSPC2 video | `crates/ng-video` | Working: 381 sprites (96/line), 40x32 fix layer, H/V shrink (generated L0 table), auto-animation, dual-bank 16-bit palette RAM with dark/shadow bits, raster timer IRQ |
-| YM2610 audio | `crates/ng-ym2610` | Working: 4 FM channels, 3 SSG channels (`forge-ym2149`), 6 ADPCM-A channels, 1 ADPCM-B channel, Timers A/B, plus Red Book CDDA mixing on CD |
+| LSPC2 video | `forge-ng-video` (in `forge`) | Working: 381 sprites (96/line), 40x32 fix layer, H/V shrink (generated L0 table), auto-animation, dual-bank 16-bit palette RAM with dark/shadow bits, raster timer IRQ |
+| YM2610 audio | `forge-ym2610` (in `forge`) | Working: 4 FM channels, 3 SSG channels (`forge-ym2149`), 6 ADPCM-A channels, 1 ADPCM-B channel, Timers A/B, plus Red Book CDDA mixing on CD |
 | Cartridges (MVS / AES) | `crates/ngemu-core` | Working: unencrypted/decrypted MAME `.zip` sets and `.neo` images, split `V1x`/`V2x` ADPCM-A/B ROM buses, `NEO-273` inverted `!C_A20` and `PROG42G-COM` inverted-`A21` P2 normalization, `$2FFFF0` banking, `NEO-PVC` RAM/color-pack/banking |
 | Neo Geo CD / CDZ | `crates/ngemu-core` | Working: 7 MiB DRAM banks, LC8953 `$FF007E` DMA modes, ISO-9660 `IPL.TXT` / `BIOSF_LOADFILE` / `BIOSF_UPLOAD` / `.OBJ` RLE sprites / `.PAT` patching, `NEO-GRC` vectored IRQs, CDDA, 8 KiB backup RAM |
-| Built-in BIOS, SFIX, SM1 | `crates/ng-bios` | Working: open-source MVS/AES and Neo Geo CD 68k BIOS with Soft DIPs (Free Play, Difficulty, Blood & violence), 8x8 SFIX font, and SM1 Z80 sound driver |
+| Built-in BIOS, SFIX, SM1 | `forge-ng-bios` (in `forge`) | Working: open-source MVS/AES and Neo Geo CD 68k BIOS with Soft DIPs (Free Play, Difficulty, Blood & violence), 8x8 SFIX font, and SM1 Z80 sound driver |
 | I/O, saves, and RTC | `crates/ngemu-core` | Working: 2-player 4-button arcade/AES/CD pads, MVS Coin/Service, 64 KiB MVS SRAM, 2 KiB memory card (Shared/Per-Game/Off), 8 KiB CD backup RAM, NEC uPD4990A RTC, 8-frame watchdog |
 | Savestates and determinism | `crates/ngemu-core` | Working: versioned `forge-state` (`NGEM` v2) roundtrip verified across MVS, AES, and Neo Geo CD ([Savestates](savestates.md)) |
 

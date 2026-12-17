@@ -16,20 +16,23 @@ publish = false
 
 [workspace.dependencies]
 # Shared crates from emuforge/forge, pinned to a commit.
-forge-state = { git = "https://github.com/emuforge/forge", rev = "553a376549544f9180f0247fca648b7d3852c354" }
-forge-app = { git = "https://github.com/emuforge/forge", rev = "553a376549544f9180f0247fca648b7d3852c354" }
-forge-c = { git = "https://github.com/emuforge/forge", rev = "553a376549544f9180f0247fca648b7d3852c354" }
-forge-libretro = { git = "https://github.com/emuforge/forge", rev = "553a376549544f9180f0247fca648b7d3852c354" }
-forge-wasm = { git = "https://github.com/emuforge/forge", rev = "553a376549544f9180f0247fca648b7d3852c354" }
-forge-sweep = { git = "https://github.com/emuforge/forge", rev = "553a376549544f9180f0247fca648b7d3852c354" }
-forge-z80 = { git = "https://github.com/emuforge/forge", rev = "553a376549544f9180f0247fca648b7d3852c354" }
-forge-ym2149 = { git = "https://github.com/emuforge/forge", rev = "553a376549544f9180f0247fca648b7d3852c354" }
-forge-disc = { git = "https://github.com/emuforge/forge", rev = "553a376549544f9180f0247fca648b7d3852c354" }
-forge-firmware = { git = "https://github.com/emuforge/forge", rev = "553a376549544f9180f0247fca648b7d3852c354" }
-forge-zip = { git = "https://github.com/emuforge/forge", rev = "553a376549544f9180f0247fca648b7d3852c354" }
-forge-extra-overscan = { git = "https://github.com/emuforge/forge", rev = "553a376549544f9180f0247fca648b7d3852c354" }
-forge-extra-autofire = { git = "https://github.com/emuforge/forge", rev = "553a376549544f9180f0247fca648b7d3852c354" }
-forge-extra-speed = { git = "https://github.com/emuforge/forge", rev = "553a376549544f9180f0247fca648b7d3852c354" }
+forge-state = { git = "https://github.com/emuforge/forge", rev = "db6aa8a22f3eb93062c459992b8ae3c560026aad" }
+forge-app = { git = "https://github.com/emuforge/forge", rev = "db6aa8a22f3eb93062c459992b8ae3c560026aad" }
+forge-c = { git = "https://github.com/emuforge/forge", rev = "db6aa8a22f3eb93062c459992b8ae3c560026aad" }
+forge-libretro = { git = "https://github.com/emuforge/forge", rev = "db6aa8a22f3eb93062c459992b8ae3c560026aad" }
+forge-wasm = { git = "https://github.com/emuforge/forge", rev = "db6aa8a22f3eb93062c459992b8ae3c560026aad" }
+forge-sweep = { git = "https://github.com/emuforge/forge", rev = "db6aa8a22f3eb93062c459992b8ae3c560026aad" }
+forge-m68000 = { git = "https://github.com/emuforge/forge", rev = "db6aa8a22f3eb93062c459992b8ae3c560026aad" }
+forge-ng-bios = { git = "https://github.com/emuforge/forge", rev = "db6aa8a22f3eb93062c459992b8ae3c560026aad" }
+forge-ng-video = { git = "https://github.com/emuforge/forge", rev = "db6aa8a22f3eb93062c459992b8ae3c560026aad" }
+forge-ym2610 = { git = "https://github.com/emuforge/forge", rev = "db6aa8a22f3eb93062c459992b8ae3c560026aad" }
+forge-z80 = { git = "https://github.com/emuforge/forge", rev = "db6aa8a22f3eb93062c459992b8ae3c560026aad" }
+forge-disc = { git = "https://github.com/emuforge/forge", rev = "db6aa8a22f3eb93062c459992b8ae3c560026aad" }
+forge-firmware = { git = "https://github.com/emuforge/forge", rev = "db6aa8a22f3eb93062c459992b8ae3c560026aad" }
+forge-zip = { git = "https://github.com/emuforge/forge", rev = "db6aa8a22f3eb93062c459992b8ae3c560026aad" }
+forge-extra-overscan = { git = "https://github.com/emuforge/forge", rev = "db6aa8a22f3eb93062c459992b8ae3c560026aad" }
+forge-extra-autofire = { git = "https://github.com/emuforge/forge", rev = "db6aa8a22f3eb93062c459992b8ae3c560026aad" }
+forge-extra-speed = { git = "https://github.com/emuforge/forge", rev = "db6aa8a22f3eb93062c459992b8ae3c560026aad" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -19,8 +19,8 @@ pub use console::{
     HardwareLimits, M68K_CYCLES_PER_FRAME, M68K_CYCLES_PER_LINE, MASTER_CLOCK_HZ, Media, Region,
     Settings, SystemMode,
 };
+pub use forge_ng_video::{MAX_SPRITES, MAX_SPRITES_PER_LINE, SCREEN_HEIGHT, SCREEN_WIDTH};
 pub use input::Pad;
-pub use ng_video::{MAX_SPRITES, MAX_SPRITES_PER_LINE, SCREEN_HEIGHT, SCREEN_WIDTH};
 
 #[cfg(test)]
 mod tests {

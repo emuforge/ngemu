@@ -7,12 +7,12 @@
 use forge_disc::Disc;
 use std::sync::Arc;
 
+use forge_m68000::{Bus as M68kBus, Cpu as M68kCpu};
+use forge_ng_bios::{build_cd_bios, build_mvs_aes_bios, build_sfix, build_sm1, cd_svc};
+use forge_ng_video::{Lspc2, MAX_SPRITES, MAX_SPRITES_PER_LINE, SCANLINES_PER_FRAME};
 use forge_state::{StateIo, Stateful};
+use forge_ym2610::{NATIVE_SAMPLE_RATE, Ym2610};
 use forge_z80::{Bus as Z80Bus, Cpu as Z80Cpu};
-use ng_bios::{build_cd_bios, build_mvs_aes_bios, build_sfix, build_sm1, cd_svc};
-use ng_m68000::{Bus as M68kBus, Cpu as M68kCpu};
-use ng_video::{Lspc2, MAX_SPRITES, MAX_SPRITES_PER_LINE, SCANLINES_PER_FRAME};
-use ng_ym2610::{NATIVE_SAMPLE_RATE, Ym2610};
 
 use crate::cartridge::{Board, Cartridge, PvcState};
 use crate::cd::CdHardware;
@@ -2854,7 +2854,7 @@ mod tests {
 
     #[test]
     fn cd_bios_vector_26_points_to_jmp_stub_and_upload_zone_masks_flags() {
-        let cd_bios = ng_bios::build_cd_bios(1);
+        let cd_bios = forge_ng_bios::build_cd_bios(1);
         let vec26 =
             u32::from_be_bytes([cd_bios[0x68], cd_bios[0x69], cd_bios[0x6A], cd_bios[0x6B]]);
         assert_eq!(vec26, 0x00C0_0438, "CD BIOS vector 26 must point to SYSTEM_INT1 JMP stub");
@@ -2880,7 +2880,7 @@ mod tests {
         c.poke_long_68k(0x0010_FEF4, 0x0000_D200);
         c.poke_long_68k(0x0010_FEF8, 0x0007_A000);
         c.poke_long_68k(0x0010_FEFC, 2);
-        c.m68k.d[7] = u32::from(ng_bios::cd_svc::UPLOAD);
+        c.m68k.d[7] = u32::from(forge_ng_bios::cd_svc::UPLOAD);
         c.handle_builtin_bios_service();
         let Media::Cd(cd) = &c.media else { panic!("expected CD media") };
         assert_eq!(&cd.z80_ram[0xD200..0xD202], &[0xAA, 0x55]);

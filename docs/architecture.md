@@ -7,10 +7,10 @@ processors and peripherals interact, and how the core connects to front ends.
 
 | Crate / App | Layer | Role |
 |---|---|---|
-| `crates/ng-m68000` | CPU | Cycle-timed Motorola 68000 CPU core (verified against `SingleStepTests/m68000`), `#![forbid(unsafe_code)]`, `forge-state` savestates (`M68K`) |
-| `crates/ng-video` | Video | LSPC2 video processor: 381 sprites (96/line), 40x32 fix layer, H/V shrink with mathematically generated L0 table, auto-animation, dual-bank 16-bit palette RAM with dark/shadow bits, raster timer IRQ (`LSPC`) |
-| `crates/ng-ym2610` | Audio | Yamaha YM2610 (OPNB): 4 FM channels (4 operators), 3 SSG channels (`forge-ym2149`), 6 ADPCM-A channels, 1 ADPCM-B channel, Timers A/B (`2610`) |
-| `crates/ng-bios` | Firmware | Programmatically assembled built-in MVS/AES 68k BIOS, Neo Geo CD / CDZ 68k BIOS, 8x8 SFIX font, SM1 Z80 sound driver, and math lookup tables (`atan2`, `hypot`, `SIN_DATA`, `RND_DATA`) |
+| `forge-m68000` (in `forge`) | CPU | Cycle-timed Motorola 68000 CPU core (verified against `SingleStepTests/m68000`), `#![forbid(unsafe_code)]`, `forge-state` savestates (`M68K` v2, backward-compatible with v1) |
+| `forge-ng-video` (in `forge`) | Video | LSPC2 video processor: 381 sprites (96/line), 40x32 fix layer, H/V shrink with mathematically generated L0 table, auto-animation, dual-bank 16-bit palette RAM with dark/shadow bits, raster timer IRQ (`LSPC`) |
+| `forge-ym2610` (in `forge`) | Audio | Yamaha YM2610 (OPNB): 4 FM channels (4 operators), 3 SSG channels (`forge-ym2149`), 6 ADPCM-A channels, 1 ADPCM-B channel, Timers A/B (`2610`) |
+| `forge-ng-bios` (in `forge`) | Firmware | Programmatically assembled built-in MVS/AES 68k BIOS, Neo Geo CD / CDZ 68k BIOS, 8x8 SFIX font, SM1 Z80 sound driver, and math lookup tables (`atan2`, `hypot`, `SIN_DATA`, `RND_DATA`) |
 | `crates/ngemu-core` | Machine | Complete Neo Geo machine (`Console`): MVS/AES/CD memory maps, cartridge loader (`.zip`, `.neo`), `NEO-PVC`, Neo Geo CD DRAM/DMA/ISO-9660/CDDA (`forge-disc`), Z80 (`forge-z80`), NEC uPD4990A RTC, audio resampler, savestates (`NGEM`) |
 | `extras/turbo` | Extra | Optional `CPU Speed` (`Accurate` / `No Lag`) extra backed by `forge-extra-speed` |
 | `apps/ngemu` | Front end | Standalone desktop/mobile app (`forge-app`), `--control`, `--core` JSON protocol, default-built extras, and `CORE` static export |
