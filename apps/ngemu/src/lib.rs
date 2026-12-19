@@ -26,7 +26,7 @@ const fn btn(name: &'static str, pad: &'static str) -> Button {
 
 /// Standard SNK Neo Geo 4-button arcade / AES / CD layout, MVS Coin and Service,
 /// plus spare arcade combo triggers (`L2` = A+B, `R2` = C+D, `L3` = A+B+C when macros are enabled).
-static BUTTONS: [Button; 15] = [
+static BUTTONS: [Button; 17] = [
     btn("up", "up"),
     btn("down", "down"),
     btn("left", "left"),
@@ -42,7 +42,13 @@ static BUTTONS: [Button; 15] = [
     btn("macro_ab", "l2"),
     btn("macro_cd", "r2"),
     btn("macro_abc", "l3"),
+    // Player 2's, for the keyboard, which is player 1's.
+    btn("start2", "none"),
+    btn("coin2", "none"),
 ];
+
+/// Where `start2` is in [`BUTTONS`]; `coin2` is after it.
+const START2: u32 = 15;
 
 const BUTTON_BITS: [u16; 12] = [
     Pad::UP,
@@ -587,7 +593,10 @@ impl Console for Game {
 
     fn step(&mut self, input: &[Input; PLAYERS]) -> Result<(), String> {
         let p1 = self.pad_bits(0, input[0].buttons);
-        let p2 = self.pad_bits(1, input[1].buttons);
+        let mut p2 = self.pad_bits(1, input[1].buttons);
+        let of_player_1 = |button: u32| input[0].buttons & (1 << button) != 0;
+        p2.0 |= if of_player_1(START2) { Pad::START } else { 0 };
+        p2.0 |= if of_player_1(START2 + 1) { Pad::COIN } else { 0 };
         self.console.step_frame([p1, p2]);
         self.sync_per_game_save();
 

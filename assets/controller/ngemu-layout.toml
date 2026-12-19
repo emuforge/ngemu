@@ -158,3 +158,25 @@ y = 0.254
 w = 0.100
 h = 0.069
 analog = false
+
+[[control]]
+id = "start2"
+label = "2P Start"
+group = "center"
+shape = "rect"
+x = 0.100
+y = 0.100
+w = 0.040
+h = 0.030
+analog = false
+
+[[control]]
+id = "coin2"
+label = "2P Coin"
+group = "center"
+shape = "rect"
+x = 0.200
+y = 0.100
+w = 0.040
+h = 0.030
+analog = false

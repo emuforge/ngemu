@@ -70,6 +70,9 @@ at any time), with the keyboard playing port 1. Every binding can be customized 
 | `L1` / `R1` | MVS `Coin` / MVS `Service` |
 | `L2` / `R2` / `L3` | Optional arcade macros: `A+B` / `C+D` / `A+B+C` (when **Button macros** is enabled) |
 
+On the keyboard: the arrows, `Z` `X` `C` `V` for `A` to `D`, `1` or `Enter` for Start, `Backspace` for
+Select, `5` for a coin, `N` for Service, and player 2's Start on `2` and coin on `6`.
+
 ## Settings
 
 The menu contains shared `forge-app` settings (Fullscreen, Aspect, Integer scaling, VSync, Show
