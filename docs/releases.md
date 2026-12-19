@@ -4,6 +4,21 @@ Versioned release notes for ngemu. Per-game test results live in the
 [compatibility database](https://emuforge.org/emulators/ngemu/compatibility/), never in release
 notes.
 
+## 0.1.1
+
+The same emulation as 0.1.0, now with the 68000, the video chip, the YM2610 and the built-in BIOS that
+all emuforge cores share.
+
+- **Discs from a server:** in a browser, a disc is read as it is needed and not downloaded first.
+- **The keyboard** has the keys that MAME has for coins and starts: `5` and `1` for player 1, `6` and `2`
+  for player 2. Service is on `N`.
+- **Smaller downloads:** the Linux programs, libraries and AppImages have no debug information. CI keeps
+  it apart, for reading crash reports.
+- **Every button has a default key,** also one that a gamepad does not have.
+- **For front ends:** core interface 0.3. A page is told the exact shape of the picture, so a game in a
+  browser looks as it does in the app.
+- **The app** looks at gamepads less often while there is none, which uses less of the processor.
+
 ## 0.1.0 - Alpha baseline
 
 First alpha baseline release of ngemu, an SNK Neo Geo (MVS, AES, and Neo Geo CD / CDZ) emulator
