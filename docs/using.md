@@ -77,13 +77,15 @@ Select, `5` for a coin, `N` for Service, and player 2's Start on `2` and coin on
 
 The menu contains shared `forge-app` settings (Fullscreen, Aspect, Integer scaling, VSync, Show
 FPS, Volume, Rewind) plus the Neo Geo settings below (defined in `apps/ngemu/src/lib.rs`).
-Settings marked *(CD only)* appear only when a Neo Geo CD image is loaded.
+Settings marked *(CD only)* appear only when a Neo Geo CD image is loaded; settings marked
+*(Cartridge only)* appear only when an MVS/AES cartridge is loaded.
 
 | Setting | Key | Values (default first unless noted) | Applies | Scope |
 |---|---|---|---|---|
 | System | `system` | `MVS (Arcade)`, `AES (Home Console)` | On reset | Global |
 | Region | `region` | `Auto`, `Japan`, `USA`, `Europe` | On reset | Global |
 | Free Play (MVS) | `free_play` | Off (default) / On | Immediately | Global |
+| Service / Test Mode (MVS) *(Cartridge only)* | `service_mode` | Off (default) / On | Immediately | Per-game |
 | Difficulty | `difficulty` | `Level 4 (Normal)`, `Level 1 (Easiest)`, `Level 2`, `Level 3`, `Level 5`, `Level 6`, `Level 7`, `Level 8 (Hardest)` | On reset | Global |
 | Blood & violence | `blood_violence` | `Default`, `On (Uncensored)`, `Off (Censored)` | On reset | Global |
 | CD Speed *(CD only)* | `cd_speed` | `Fast`, `CDZ (2x)`, `CD (1x)` | Immediately | Global |

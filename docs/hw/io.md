@@ -9,7 +9,8 @@ NEC uPD4990A calendar chip are implemented in `crates/ngemu-core/src/console.rs`
 | Address | Read | Write |
 |---|---|---|
 | `$300000` | `REG_P1CNT` (active-low: D, C, B, A, Right, Left, Down, Up) | Unused |
-| `$300001` | `REG_DIPSW` (MVS hardware DIPs; `$FF` = all OFF, bit 6 cleared when Free Play is on) | `REG_WATCHDOG` (arms and resets 8-frame watchdog timer) |
+| `$300001` | `REG_DIPSW` (MVS hardware DIPs; `$FF` = all OFF, bit 6 cleared when Free Play is on, bit 0 cleared when Service / Test Mode is on) | `REG_WATCHDOG` (arms and resets 8-frame watchdog timer) |
+| `$300081` | `REG_SYSTYPE` (bit 7 active-low test switch, cleared in MVS mode when Service / Test Mode is on) | Unused |
 | `$320000` | `REG_SOUND` (Z80 reply byte from Z80 port `$0C`) | `REG_SOUND` (command byte to Z80 + NMI when enabled) |
 | `$320001` | `REG_STATUS_A` (b7=RTC data, b6=RTC TP, b2=Service, b1=Coin2, b0=Coin1) | Unused |
 | `$340000` | `REG_P2CNT` (active-low: D, C, B, A, Right, Left, Down, Up) | Unused |

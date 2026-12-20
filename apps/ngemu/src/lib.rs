@@ -85,29 +85,30 @@ const HAS_HISCORES: usize = if cfg!(feature = "hiscores") { 1 } else { 0 };
 const SETTING_SYSTEM: usize = 0;
 const SETTING_REGION: usize = 1;
 const SETTING_FREE_PLAY: usize = 2;
-const SETTING_DIFFICULTY: usize = 3;
-const SETTING_BLOOD_VIOLENCE: usize = 4;
-const SETTING_CD_SPEED: usize = 5;
-const SETTING_CD_MODEL: usize = 6;
+const SETTING_SERVICE_MODE: usize = 3;
+const SETTING_DIFFICULTY: usize = 4;
+const SETTING_BLOOD_VIOLENCE: usize = 5;
+const SETTING_CD_SPEED: usize = 6;
+const SETTING_CD_MODEL: usize = 7;
 #[cfg(feature = "overscan")]
-const SETTING_CROP_OVERSCAN: usize = 7;
+const SETTING_CROP_OVERSCAN: usize = 8;
 #[cfg(feature = "turbo")]
-const SETTING_CPU_SPEED: usize = 7 + HAS_OVERSCAN;
+const SETTING_CPU_SPEED: usize = 8 + HAS_OVERSCAN;
 #[cfg(feature = "autofire")]
-const SETTING_BUTTON_MACROS: usize = 7 + HAS_OVERSCAN + HAS_TURBO;
+const SETTING_BUTTON_MACROS: usize = 8 + HAS_OVERSCAN + HAS_TURBO;
 #[cfg(feature = "autofire")]
 const SETTING_TURBO_RATE: usize = SETTING_BUTTON_MACROS + 1;
 #[cfg(feature = "audio_enhancements")]
-const SETTING_AUDIO_LOWPASS: usize = 7 + HAS_OVERSCAN + HAS_TURBO + HAS_AUTOFIRE * 2;
+const SETTING_AUDIO_LOWPASS: usize = 8 + HAS_OVERSCAN + HAS_TURBO + HAS_AUTOFIRE * 2;
 #[cfg(feature = "audio_enhancements")]
 const SETTING_CDDA_VOLUME: usize = SETTING_AUDIO_LOWPASS + 1;
-const SETTING_MEMCARD: usize = 7 + HAS_OVERSCAN + HAS_TURBO + HAS_AUTOFIRE * 2 + HAS_AUDIO_ENH * 2;
+const SETTING_MEMCARD: usize = 8 + HAS_OVERSCAN + HAS_TURBO + HAS_AUTOFIRE * 2 + HAS_AUDIO_ENH * 2;
 const SETTING_NVRAM_SAVE: usize = SETTING_MEMCARD + 1;
 #[cfg(feature = "hiscores")]
 const SETTING_HISCORES: usize = SETTING_NVRAM_SAVE + 1;
 
 const SETTING_COUNT: usize =
-    9 + HAS_OVERSCAN + HAS_TURBO + HAS_AUTOFIRE * 2 + HAS_AUDIO_ENH * 2 + HAS_HISCORES;
+    10 + HAS_OVERSCAN + HAS_TURBO + HAS_AUTOFIRE * 2 + HAS_AUDIO_ENH * 2 + HAS_HISCORES;
 
 const fn setting(
     name: &'static str,
@@ -146,6 +147,9 @@ const fn build_settings() -> [Setting; SETTING_COUNT] {
     i += 1;
 
     out[i] = setting("free_play", "Free Play (MVS)", Values::Toggle, 0, false, false);
+    i += 1;
+
+    out[i] = setting("service_mode", "Service / Test Mode (MVS)", Values::Toggle, 0, false, true);
     i += 1;
 
     out[i] = setting(
@@ -349,6 +353,7 @@ fn settings_from_start(start: &Start, name: Option<&str>) -> Settings {
         _ => CdModel::Auto,
     };
     let free_play = at(SETTING_FREE_PLAY, 0) != 0;
+    let service_mode = at(SETTING_SERVICE_MODE, 0) != 0;
     let difficulty = match at(SETTING_DIFFICULTY, 0) {
         1 => Difficulty::Level1,
         2 => Difficulty::Level2,
@@ -371,6 +376,7 @@ fn settings_from_start(start: &Start, name: Option<&str>) -> Settings {
         cd_speed,
         cd_model,
         free_play,
+        service_mode,
         difficulty,
         blood_violence,
         memcard_inserted,
@@ -669,6 +675,9 @@ impl Console for Game {
     }
 
     fn shows_setting(&self, setting: usize) -> bool {
+        if setting == SETTING_SERVICE_MODE {
+            return !self.console.is_cd();
+        }
         if setting == SETTING_CD_SPEED || setting == SETTING_CD_MODEL {
             return self.console.is_cd();
         }
@@ -683,6 +692,12 @@ impl Console for Game {
         if setting == SETTING_FREE_PLAY {
             let mut s = self.console.settings;
             s.free_play = value != 0;
+            self.console.set_settings(s);
+            return;
+        }
+        if setting == SETTING_SERVICE_MODE {
+            let mut s = self.console.settings;
+            s.service_mode = value != 0;
             self.console.set_settings(s);
             return;
         }
@@ -876,12 +891,14 @@ mod tests {
         let start = Start::for_tests(&defaults);
         let mut game = Game::load_cart(&minimal_neo_cart(), &start).unwrap();
 
-        // Stock defaults: MVS, Free Play off, Shared memcard inserted, NVRAM saved.
+        // Stock defaults: MVS, Free Play off, Service / Test Mode off, Shared memcard inserted.
         assert!(game.console.is_mvs());
         assert!(!game.console.settings.free_play);
+        assert!(!game.console.settings.service_mode);
         assert!(game.console.settings.memcard_inserted);
         assert!(game.battery().is_some());
         assert!(game.card(0).is_some());
+        assert!(game.shows_setting(SETTING_SERVICE_MODE));
         assert!(!game.shows_setting(SETTING_CD_SPEED));
         assert!(!game.shows_setting(SETTING_CD_MODEL));
         #[cfg(feature = "audio_enhancements")]
@@ -890,11 +907,15 @@ mod tests {
         let ram = game.system_ram().expect("system_ram should expose 64 KiB 68k work RAM");
         assert_eq!(ram.len(), 0x10000);
 
-        // Live toggle Free Play.
+        // Live toggle Free Play and Service / Test Mode.
         game.set(SETTING_FREE_PLAY, 1);
         assert!(game.console.settings.free_play);
         game.set(SETTING_FREE_PLAY, 0);
         assert!(!game.console.settings.free_play);
+        game.set(SETTING_SERVICE_MODE, 1);
+        assert!(game.console.settings.service_mode);
+        game.set(SETTING_SERVICE_MODE, 0);
+        assert!(!game.console.settings.service_mode);
 
         // NVRAM save Off boots clean and does not persist MVS NVRAM.
         let mut no_nvram = default_settings();

@@ -22,7 +22,8 @@ on ngemu belongs in the
 
 - **Standalone (`apps/ngemu`):** Desktop and mobile app over `forge-app` for Linux (x86-64 and
   arm64, glibc and musl), macOS (universal), iOS (arm64), Windows (x86-64), and Android (arm64);
-  menu overlay, controls mapping, core settings (`System`, `Region`, `Free Play`, `Difficulty`,
+  menu overlay, controls mapping, core settings (`System`, `Region`, `Free Play`,
+  `Service / Test Mode`, `Difficulty`,
   `Blood & violence`, `CD Speed`, `CD Model`, `Memory card`, `Save NVRAM`), default-built extras
   (`Crop overscan`, `CPU Speed`, `Button macros`, `Autofire rate`, `Arcade low-pass filter`,
   `CD audio volume`, `Save high scores`), ten savestate slots, rewind, fast-forward, screenshots,

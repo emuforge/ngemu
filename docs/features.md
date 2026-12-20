@@ -33,7 +33,7 @@ emuforge emulators alongside SNK Neo Geo (MVS, AES, and Neo Geo CD / CDZ) hardwa
 |---|---|
 | Cartridge formats: MAME `.zip` ROM sets (unencrypted/decrypted) and `.neo` single-file ROMs | done |
 | Disc formats: `.cue`/`.bin`, `.chd`, and `.zip`-wrapped disc images via `forge-disc` | done |
-| Cartridge system mode (`MVS` / `AES`), `Region` (`Auto`/`Japan`/`USA`/`Europe`), and Soft DIPs (`Free Play`, `Difficulty`, `Blood & violence`) | done |
+| Cartridge system mode (`MVS` / `AES`), `Region` (`Auto`/`Japan`/`USA`/`Europe`), MVS DIPs (`Free Play`, `Service / Test Mode`), and Soft DIPs (`Difficulty`, `Blood & violence`) | done |
 | Neo Geo CD / CDZ models (`Auto`, `Front Loader`, `Top Loader`, `CDZ`) | started: core CD/CDZ hardware and high-level BIOS done; cycle-exact 1x/2x drive pacing planned |
 | Motorola MC68000 main CPU (12 MHz) | done |
 | Zilog Z80 sound CPU (4 MHz, via `forge-z80`) | done |

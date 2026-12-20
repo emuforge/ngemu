@@ -156,6 +156,8 @@ pub struct Settings {
     pub cd_model: CdModel,
     /// MVS hardware DIP 7 (bit 6, active-low) Free Play mode.
     pub free_play: bool,
+    /// MVS hardware DIP 1 (bit 0, active-low) Setting / Service Mode and `$300081` bit 7 test switch.
+    pub service_mode: bool,
     /// Built-in BIOS soft DIP difficulty override.
     pub difficulty: Difficulty,
     /// Built-in BIOS soft DIP blood / violence override.
@@ -172,6 +174,7 @@ impl Default for Settings {
             cd_speed: CdSpeed::default(),
             cd_model: CdModel::default(),
             free_play: false,
+            service_mode: false,
             difficulty: Difficulty::default(),
             blood_violence: BloodViolence::default(),
             memcard_inserted: true,
@@ -1936,10 +1939,23 @@ impl M68kView<'_> {
             0x300000..=0x31FFFF => {
                 if a & 1 == 0 {
                     self.console.pads[0].cnt_byte()
-                } else if self.console.is_mvs() && self.console.settings.free_play {
-                    !0x40 // Hardware DIP 7 (bit 6, active-low) = Free Play ON
+                } else if (a & 0x80) != 0 {
+                    if self.console.is_mvs() && self.console.settings.service_mode {
+                        !0x80 // $300081 REG_SYSTYPE bit 7 (active-low) = Test switch ON
+                    } else {
+                        0xFF
+                    }
                 } else {
-                    0xFF // Hardware DIP switches (all OFF)
+                    let mut dips = 0xFFu8;
+                    if self.console.is_mvs() {
+                        if self.console.settings.free_play {
+                            dips &= !0x40; // Hardware DIP 7 (bit 6, active-low) = Free Play ON
+                        }
+                        if self.console.settings.service_mode {
+                            dips &= !0x01; // Hardware DIP 1 (bit 0, active-low) = Setting Mode ON
+                        }
+                    }
+                    dips
                 }
             }
             0x320000..=0x33FFFF => {
@@ -3485,16 +3501,28 @@ mod tests {
     fn free_play_dip_and_memcard_insertion_reflect_on_hardware_registers() {
         let mut c = Console::new();
         assert!(!c.settings.free_play);
+        assert!(!c.settings.service_mode);
         assert!(c.settings.memcard_inserted);
 
-        // Stock MVS hardware DIP register ($300001) reads 0xFF; Free Play clears bit 6 (active-low).
-        let stock_dip = M68kView { console: &mut c }.read_byte(0x0030_0001, 0);
-        assert_eq!(stock_dip, 0xFF);
+        // Stock MVS hardware DIP register ($300001) and REG_SYSTYPE ($300081) read 0xFF.
+        // Free Play clears DIP bit 6; Service / Test Mode clears DIP bit 0 and $300081 bit 7.
+        assert_eq!(M68kView { console: &mut c }.read_byte(0x0030_0001, 0), 0xFF);
+        assert_eq!(M68kView { console: &mut c }.read_byte(0x0030_0081, 0), 0xFF);
         assert_eq!(c.read_status_b() & 0x30, 0x00);
 
         c.settings.free_play = true;
-        let fp_dip = M68kView { console: &mut c }.read_byte(0x0030_0001, 0);
-        assert_eq!(fp_dip, 0xBF);
+        assert_eq!(M68kView { console: &mut c }.read_byte(0x0030_0001, 0), 0xBF);
+        assert_eq!(M68kView { console: &mut c }.read_byte(0x0030_0081, 0), 0xFF);
+
+        c.settings.service_mode = true;
+        assert_eq!(M68kView { console: &mut c }.read_byte(0x0030_0001, 0), 0xBE);
+        assert_eq!(M68kView { console: &mut c }.read_byte(0x0030_0081, 0), 0x7F);
+
+        // AES mode does not expose MVS DIP switches or test switch.
+        c.settings.system = SystemMode::Aes;
+        assert_eq!(M68kView { console: &mut c }.read_byte(0x0030_0001, 0), 0xFF);
+        assert_eq!(M68kView { console: &mut c }.read_byte(0x0030_0081, 0), 0xFF);
+        c.settings.system = SystemMode::Mvs;
 
         // Removing the memory card sets status bits 5..4 to 11 and returns $80 from CARD op.
         c.settings.memcard_inserted = false;
