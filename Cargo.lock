@@ -1418,6 +1418,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ngemu-cart-prot"
+version = "0.1.1"
+dependencies = [
+ "forge-state",
+ "forge-zip",
+]
+
+[[package]]
 name = "ngemu-core"
 version = "0.1.1"
 dependencies = [
@@ -1429,6 +1437,7 @@ dependencies = [
  "forge-ym2610",
  "forge-z80",
  "forge-zip",
+ "ngemu-cart-prot",
  "sha1",
 ]
 

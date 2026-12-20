@@ -7,6 +7,7 @@
 //!   "Bankswitching", "Sprite graphics format", "NEO-PVC", "Cartridge header".
 //! - TerraOnion `.neo` container specification (4 KiB header starting with `"NEO"`).
 
+use ngemu_cart_prot::{CartScheme, DecryptSideData, match_and_load_zip};
 use sha1::{Digest, Sha1};
 
 /// Maximum single ROM chip size accepted from a `.zip` archive (128 MiB).
@@ -38,8 +39,16 @@ pub struct Cartridge {
     pub v_rom_b: Vec<u8>,
     /// Pre-packed 4bpp 16×16 sprite tiles (32 `u32` = 128 bytes/tile: `[left, right]` per row).
     pub c_tiles: Vec<u32>,
-    /// Cartridge board hardware.
+    /// Cartridge board hardware (used for unlisted/decrypted `.neo`/`.zip` fallback sets).
     pub board: Board,
+    /// Manifest cartridge protection scheme (`CartScheme::Standard` for unlisted sets).
+    pub scheme: CartScheme,
+    /// Side data extracted during decryption for runtime protection devices.
+    pub side: DecryptSideData,
+    /// Fix-layer bankswitching mode (`0` = unbanked, `1` = line-based, `2` = tile-group).
+    pub fix_bank_type: u8,
+    /// Matched MAME set shortname when loaded through `ngemu-cart-prot`.
+    pub shortname: Option<&'static str>,
     /// Neo Geo Hardware (NGH) ID from the 68k header (`$000108`).
     pub ngh_id: u16,
     /// Lowercase hex SHA-1 title identifier computed over canonical ROM buffers.
@@ -108,6 +117,51 @@ impl Cartridge {
         let archive = forge_zip::Archive::open(bytes)
             .map_err(|e| format!("failed to open zip archive: {e}"))?;
 
+        // First try exact CRC-32 + size matching against the Neo Geo MVS manifest
+        // (handles encrypted sets, merged parent+clone archives, and renamed zips).
+        if let Some(loaded) = match_and_load_zip(&archive, MAX_ROM_ENTRY)? {
+            let v_rom_b = if loaded.v_shared { loaded.v_rom_a.clone() } else { loaded.v_rom_b };
+            return Ok(Self::finalize_with_prot(
+                loaded.p_rom,
+                loaded.s_rom,
+                loaded.m_rom,
+                loaded.v_rom_a,
+                v_rom_b,
+                loaded.v_shared,
+                loaded.c_rom,
+                loaded.scheme,
+                loaded.side,
+                loaded.fix_bank_type,
+                Some(loaded.shortname),
+            ));
+        }
+
+        // Generic fallback for unlisted/decrypted `.zip` sets, homebrew, and test ROMs.
+        // Avoid mixing clone subdirectories (e.g. `kof2000n/`) into root parent sets.
+        let has_root_rom = archive.entries().iter().any(|entry| {
+            if entry.is_dir() {
+                return false;
+            }
+            let name = entry.name().to_ascii_lowercase();
+            !name.contains('/') && (name.ends_with(".neo") || classify_mame_rom(&name).is_some())
+        });
+        let fallback_prefix: Option<String> = if has_root_rom {
+            None
+        } else {
+            archive.entries().iter().find_map(|entry| {
+                if entry.is_dir() {
+                    return None;
+                }
+                let name = entry.name().to_ascii_lowercase();
+                let (prefix, base) = name.rsplit_once('/')?;
+                if base.ends_with(".neo") || classify_mame_rom(base).is_some() {
+                    Some(format!("{prefix}/"))
+                } else {
+                    None
+                }
+            })
+        };
+
         let mut p_parts: Vec<(u32, Vec<u8>)> = Vec::new();
         let mut s_parts: Vec<(u32, Vec<u8>)> = Vec::new();
         let mut m_parts: Vec<(u32, Vec<u8>)> = Vec::new();
@@ -120,6 +174,13 @@ impl Cartridge {
                 continue;
             }
             let name = entry.name().to_ascii_lowercase();
+            if let Some(ref prefix) = fallback_prefix {
+                if !name.starts_with(prefix) {
+                    continue;
+                }
+            } else if name.contains('/') {
+                continue;
+            }
             let base = name.rsplit('/').next().unwrap_or(&name);
             if base.ends_with(".neo") {
                 neo_idx = Some(i);
@@ -182,14 +243,48 @@ impl Cartridge {
         v_shared: bool,
         c_rom: Vec<u8>,
     ) -> Self {
+        Self::finalize_with_prot(
+            p_rom,
+            s_rom,
+            m_rom,
+            v_rom_a,
+            v_rom_b,
+            v_shared,
+            c_rom,
+            CartScheme::Standard,
+            DecryptSideData::default(),
+            0,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finalize_with_prot(
+        p_rom: Vec<u8>,
+        s_rom: Vec<u8>,
+        m_rom: Vec<u8>,
+        v_rom_a: Vec<u8>,
+        v_rom_b: Vec<u8>,
+        v_shared: bool,
+        c_rom: Vec<u8>,
+        scheme: CartScheme,
+        side: DecryptSideData,
+        fix_bank_type: u8,
+        shortname: Option<&'static str>,
+    ) -> Self {
         let ngh_id =
             if p_rom.len() >= 0x10A { u16::from_be_bytes([p_rom[0x108], p_rom[0x109]]) } else { 0 };
 
-        // NEO-PVC hardware was used on 2003-era cartridges (NGH $0268, $0269, $0271)
-        // which map 8 KiB RAM and color-pack registers at $2FE000..$2FFFFF.
-        let board = match ngh_id {
-            0x0268 | 0x0269 | 0x0271 => Board::Pvc,
-            _ => Board::Standard,
+        // Manifest-matched sets route PVC and all other cartridge protections through
+        // `ngemu_cart_prot::CartProt`. Unlisted decrypted `.neo`/`.zip` sets with 2003-era
+        // NGH IDs ($0268, $0269, $0271) use the built-in `PvcState` fallback.
+        let board = if shortname.is_none() {
+            match ngh_id {
+                0x0268 | 0x0269 | 0x0271 => Board::Pvc,
+                _ => Board::Standard,
+            }
+        } else {
+            Board::Standard
         };
 
         // Compute deterministic SHA-1 title ID over canonical ROM buffers.
@@ -219,7 +314,21 @@ impl Cartridge {
         }
 
         let c_tiles = forge_ng_video::pack_sprite_tiles(&c_rom);
-        Self { p_rom, s_rom, m_rom, v_rom_a, v_rom_b, c_tiles, board, ngh_id, title_id }
+        Self {
+            p_rom,
+            s_rom,
+            m_rom,
+            v_rom_a,
+            v_rom_b,
+            c_tiles,
+            board,
+            scheme,
+            side,
+            fix_bank_type,
+            shortname,
+            ngh_id,
+            title_id,
+        }
     }
 
     #[cold]
@@ -867,5 +976,18 @@ mod tests {
                 assert_eq!(u16::from_be_bytes([p[off], p[off + 1]]), expected);
             }
         }
+    }
+
+    #[test]
+    fn from_zip_fallback_ignores_clone_subdirectories_when_root_roms_exist() {
+        let mut p1 = vec![0u8; 0x200];
+        p1[0x100..0x107].copy_from_slice(b"NEO-GEO");
+        p1[0x108..0x10A].copy_from_slice(&0x0042u16.to_be_bytes());
+        let mut clone_p1 = vec![0xEEu8; 0x200];
+        clone_p1[0x100..0x107].copy_from_slice(b"NEO-GEO");
+        let zip_bytes = make_stored_zip(&[("042-p1.p1", &p1), ("clone/042-pg1.p1", &clone_p1)]);
+        let cart = Cartridge::from_bytes(&zip_bytes).unwrap();
+        assert_eq!(cart.p_rom.len(), 0x200);
+        assert_eq!(cart.ngh_id, 0x0042);
     }
 }

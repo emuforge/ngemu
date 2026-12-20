@@ -13,9 +13,12 @@ what is implemented and where the known gaps are.
 ## Where it comes from
 
 ngemu is our own implementation in pure Rust under MPL-2.0, written from public hardware
-documentation and tests rather than ported from another emulator. It rests on the public research
-of the NeoGeo Development Wiki contributors, Motorola, Zilog, Yamaha, NEC, Sanyo, and the
-SingleStepTests project, built on emuforge's shared `forge` crates.
+documentation and tests, with Neo Geo MVS cartridge decryption, protection devices, and the
+283-set ROM manifest isolated in a dedicated `BSD-3-Clause` crate (`crates/ngemu-cart-prot`)
+ported from audited `BSD-3-Clause` MAME `mame0289` sources. It rests on the public research
+of the NeoGeo Development Wiki contributors, Motorola, Zilog, Yamaha, NEC, Sanyo, MAMEdev
+(for the ported cartridge crate), and the SingleStepTests project, built on emuforge's shared
+`forge` crates.
 [Attribution](../ATTRIBUTION.md) has the full list.
 
 ## What we added

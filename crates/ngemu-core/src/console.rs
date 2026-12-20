@@ -9,10 +9,15 @@ use std::sync::Arc;
 
 use forge_m68000::{Bus as M68kBus, Cpu as M68kCpu};
 use forge_ng_bios::{build_cd_bios, build_mvs_aes_bios, build_sfix, build_sm1, cd_svc};
-use forge_ng_video::{Lspc2, MAX_SPRITES, MAX_SPRITES_PER_LINE, SCANLINES_PER_FRAME};
+use forge_ng_video::palette::neo_color_to_rgba;
+use forge_ng_video::{
+    FIRST_VISIBLE_SCANLINE, LAST_VISIBLE_SCANLINE, Lspc2, MAX_SPRITES, MAX_SPRITES_PER_LINE,
+    SCANLINES_PER_FRAME, SCREEN_HEIGHT, SCREEN_WIDTH,
+};
 use forge_state::{StateIo, Stateful};
 use forge_ym2610::{NATIVE_SAMPLE_RATE, Ym2610};
 use forge_z80::{Bus as Z80Bus, Cpu as Z80Cpu};
+use ngemu_cart_prot::{BootVariant, CartProt, CartScheme};
 
 use crate::cartridge::{Board, Cartridge, PvcState};
 use crate::cd::CdHardware;
@@ -238,8 +243,18 @@ pub struct Console {
     pub mvs_sram: Box<[u8; 0x10000]>,
     /// 2 KiB Neo Geo memory card SRAM (`$800000–$800FFF` odd bytes).
     pub memcard: Box<[u8; 0x0800]>,
-    /// `NEO-PVC` cartridge runtime RAM/registers (used when cart board is `Board::Pvc`).
+    /// `NEO-PVC` cartridge runtime RAM/registers (used for unlisted decrypted PVC fallback sets).
     pub pvc: PvcState,
+    /// Active cartridge protection device for manifest-matched MVS cartridges.
+    pub cart_prot: CartProt,
+    /// Cached `!matches!(self.cart_prot, CartProt::None)` for fast M68k bus dispatch.
+    has_cart_prot: bool,
+    /// Active fix-layer bankswitching mode (`0` = unbanked, `1` = line-based, `2` = tile-group).
+    fix_bank_type: u8,
+    /// Mutable copy of cartridge `S`-ROM for protection devices that patch fix tiles at runtime.
+    cart_s_ram: Vec<u8>,
+    /// Dedicated composited framebuffer used when fix-layer banking is active.
+    banked_fb: Vec<u8>,
     /// Active 68000 System BIOS ROM (`$C00000`).
     pub bios_rom: std::sync::Arc<[u8]>,
     /// Built-in SFIX 8×8 font ROM (128 KiB).
@@ -326,6 +341,11 @@ impl Console {
             mvs_sram: vec![0u8; 0x10000].into_boxed_slice().try_into().expect("64 KiB"),
             memcard: vec![0u8; 0x0800].into_boxed_slice().try_into().expect("2 KiB"),
             pvc: PvcState::new(),
+            cart_prot: CartProt::None,
+            has_cart_prot: false,
+            fix_bank_type: 0,
+            cart_s_ram: Vec::new(),
+            banked_fb: Vec::new(),
             bios_rom,
             sfix_rom: build_sfix().into(),
             sm1_rom: build_sm1().into(),
@@ -382,6 +402,19 @@ impl Console {
     /// Load a Neo Geo cartridge from `.zip` or `.neo` bytes and reset the console.
     pub fn load_cartridge(&mut self, bytes: &[u8]) -> Result<(), String> {
         let cart = Cartridge::from_bytes(bytes)?;
+        self.fix_bank_type = cart.fix_bank_type;
+        self.banked_fb = if cart.fix_bank_type != 0 {
+            vec![0u8; SCREEN_WIDTH * SCREEN_HEIGHT * 4]
+        } else {
+            Vec::new()
+        };
+        self.cart_s_ram = if matches!(cart.scheme, CartScheme::Boot(BootVariant::Kof10th)) {
+            cart.s_rom.clone()
+        } else {
+            Vec::new()
+        };
+        self.cart_prot = CartProt::from_scheme(cart.scheme, &cart.side);
+        self.has_cart_prot = !matches!(self.cart_prot, CartProt::None);
         self.media = Media::Cart(std::sync::Arc::new(cart));
         if !self.custom_bios {
             self.rebuild_builtin_bios();
@@ -393,6 +426,11 @@ impl Console {
     /// Load a Neo Geo CD disc (`forge_disc::Disc`) and reset the console.
     pub fn load_cd(&mut self, disc: Disc) -> Result<(), String> {
         let cd = CdHardware::new(disc)?;
+        self.cart_prot = CartProt::None;
+        self.has_cart_prot = false;
+        self.fix_bank_type = 0;
+        self.cart_s_ram.clear();
+        self.banked_fb.clear();
         self.media = Media::Cd(Box::new(cd));
         if !self.custom_bios {
             self.rebuild_builtin_bios();
@@ -403,6 +441,11 @@ impl Console {
 
     /// Unload the active cartridge or disc.
     pub fn unload(&mut self) {
+        self.cart_prot = CartProt::None;
+        self.has_cart_prot = false;
+        self.fix_bank_type = 0;
+        self.cart_s_ram.clear();
+        self.banked_fb.clear();
         self.media = Media::None;
         self.reset();
     }
@@ -530,8 +573,22 @@ impl Console {
         self.ym_cycle_rem = 0;
         self.audio_out.clear();
 
-        if let Media::Cd(cd) = &mut self.media {
-            cd.reset();
+        match &mut self.media {
+            Media::Cd(cd) => cd.reset(),
+            Media::Cart(cart) => {
+                self.cart_prot = CartProt::from_scheme(cart.scheme, &cart.side);
+                self.has_cart_prot = !matches!(self.cart_prot, CartProt::None);
+                if matches!(cart.scheme, CartScheme::Boot(BootVariant::Kof10th)) {
+                    self.cart_s_ram.clone_from(&cart.s_rom);
+                } else {
+                    self.cart_s_ram.clear();
+                }
+            }
+            Media::None => {
+                self.cart_prot = CartProt::None;
+                self.has_cart_prot = false;
+                self.cart_s_ram.clear();
+            }
         }
 
         self.z80 = Z80Cpu::new();
@@ -549,13 +606,17 @@ impl Console {
     /// Access the rendered `320 × 224 × 4` RGBA8888 framebuffer.
     #[inline(always)]
     pub fn framebuffer(&self) -> &[u8] {
-        self.lspc.framebuffer()
+        if self.fix_bank_type != 0 && !self.banked_fb.is_empty() {
+            &self.banked_fb
+        } else {
+            self.lspc.framebuffer()
+        }
     }
 
     /// Copy the rendered framebuffer as `320 × 224 × 3` RGB888 bytes (for `forge-sweep`).
     #[must_use]
     pub fn picture_rgb(&self) -> Vec<u8> {
-        let rgba = self.lspc.framebuffer();
+        let rgba = self.framebuffer();
         let mut rgb = Vec::with_capacity((rgba.len() / 4) * 3);
         for px in rgba.as_chunks::<4>().0 {
             rgb.extend_from_slice(&px[0..3]);
@@ -838,16 +899,58 @@ impl Console {
         }
 
         // 2. Render LSPC2 scanline & advance scanline counter / VBlank / timer IRQs.
+        let cur_line = self.lspc.scanline;
         if render_video {
             let use_bios_fix = self.lspc.use_bios_fix;
             match &self.media {
                 Media::Cart(cart) => {
-                    let s_tiles: &[u8] = if use_bios_fix || cart.s_rom.is_empty() {
-                        &self.sfix_rom
+                    let s_rom_active: &[u8] =
+                        if !self.cart_s_ram.is_empty() { &self.cart_s_ram } else { &cart.s_rom };
+                    let use_banked_fix = self.fix_bank_type != 0
+                        && !use_bios_fix
+                        && s_rom_active.len() > 0x2_0000
+                        && !self.banked_fb.is_empty();
+                    if use_banked_fix {
+                        let prev_fix = self.lspc.fix_enabled;
+                        self.lspc.fix_enabled = false;
+                        self.lspc.step_scanline_packed(&cart.c_tiles, s_rom_active);
+                        self.lspc.fix_enabled = prev_fix;
+                        if (FIRST_VISIBLE_SCANLINE..LAST_VISIBLE_SCANLINE).contains(&cur_line) {
+                            let y = (cur_line - FIRST_VISIBLE_SCANLINE) as usize;
+                            let row_start = y * SCREEN_WIDTH * 4;
+                            let row_end = row_start + SCREEN_WIDTH * 4;
+                            self.banked_fb[row_start..row_end]
+                                .copy_from_slice(&self.lspc.framebuffer()[row_start..row_end]);
+                            if prev_fix && self.lspc.video_enabled {
+                                render_banked_fix_line(
+                                    y,
+                                    &mut self.banked_fb[row_start..row_end],
+                                    &self.lspc.vram_low,
+                                    s_rom_active,
+                                    self.fix_bank_type,
+                                    &self.lspc.palette_ram[usize::from(self.lspc.palette_bank & 1)],
+                                    self.lspc.shadow,
+                                );
+                            }
+                        }
                     } else {
-                        &cart.s_rom
-                    };
-                    self.lspc.step_scanline_packed(&cart.c_tiles, s_tiles);
+                        let s_tiles: &[u8] = if use_bios_fix || s_rom_active.is_empty() {
+                            &self.sfix_rom
+                        } else {
+                            s_rom_active
+                        };
+                        self.lspc.step_scanline_packed(&cart.c_tiles, s_tiles);
+                        if self.fix_bank_type != 0
+                            && !self.banked_fb.is_empty()
+                            && (FIRST_VISIBLE_SCANLINE..LAST_VISIBLE_SCANLINE).contains(&cur_line)
+                        {
+                            let y = (cur_line - FIRST_VISIBLE_SCANLINE) as usize;
+                            let row_start = y * SCREEN_WIDTH * 4;
+                            let row_end = row_start + SCREEN_WIDTH * 4;
+                            self.banked_fb[row_start..row_end]
+                                .copy_from_slice(&self.lspc.framebuffer()[row_start..row_end]);
+                        }
+                    }
                 }
                 Media::Cd(cd) => {
                     let s_tiles: &[u8] =
@@ -1520,6 +1623,53 @@ impl Console {
         out
     }
 
+    fn read_cart_prot_bank_word(&mut self, a: u32) -> Option<u16> {
+        let p_bank = self.p_bank_offset;
+        let work_ram = &self.work_ram;
+        let cart = match &self.media {
+            Media::Cart(c) => Arc::clone(c),
+            _ => return None,
+        };
+        let read_byte = |addr: u32| -> u8 {
+            let addr = addr & 0x00FF_FFFF;
+            if addr < 0x10_0000 {
+                cart.read_p_fixed_byte(addr)
+            } else if addr < 0x20_0000 {
+                work_ram[(addr as usize) & 0xFFFF]
+            } else {
+                cart.read_p_bank_byte(p_bank, addr & 0xF_FFFF)
+            }
+        };
+        let read_word = |addr: u32| -> u16 {
+            let addr = addr & 0x00FF_FFFE;
+            if addr < 0x10_0000 {
+                cart.read_p_fixed_word(addr)
+            } else if addr < 0x20_0000 {
+                let o = (addr as usize) & 0xFFFE;
+                u16::from_be_bytes([work_ram[o], work_ram[o + 1]])
+            } else {
+                cart.read_p_bank_word(p_bank, addr & 0xF_FFFE)
+            }
+        };
+        self.cart_prot.read_bank_word(a, read_byte, read_word)
+    }
+
+    fn write_cart_bank_word(&mut self, a: u32, word: u16, mask: u16, fallback_byte: u8) {
+        let new_bank = self.cart_prot.write_word(a, word, mask, &mut self.cart_s_ram);
+        if let Some(off) = new_bank {
+            self.p_bank_offset = off as usize;
+        } else if !self.cart_prot.uses_custom_banking()
+            && a >= 0x2FFFF0
+            && let Media::Cart(cart) = &self.media
+        {
+            let extra_banks = cart.p_rom.len().saturating_sub(0x10_0000) / 0x10_0000;
+            if extra_banks > 0 {
+                let idx = usize::from(fallback_byte) % extra_banks;
+                self.p_bank_offset = (idx + 1) * 0x10_0000;
+            }
+        }
+    }
+
     /// Side-effect-free byte peek in 68000 address space (used by debugger / CD BIOS loader).
     pub fn peek_byte_68k(&self, addr: u32) -> u8 {
         let a = addr & 0x00FF_FFFF;
@@ -1766,16 +1916,23 @@ impl M68kView<'_> {
                 Media::Cart(cart) => cart.read_p_fixed_byte(a),
                 Media::None => 0xFF,
             },
-            0x2FE000..=0x2FFFFF => match &self.console.media {
-                Media::Cart(cart) => {
-                    if cart.board == Board::Pvc {
-                        self.console.pvc.read_byte((a & 0x1FFF) as usize)
-                    } else {
-                        cart.read_p_bank_byte(self.console.p_bank_offset, a & 0xF_FFFF)
-                    }
+            0x2FE000..=0x2FFFFF => {
+                if self.console.has_cart_prot
+                    && let Some(w) = self.console.read_cart_prot_bank_word(a)
+                {
+                    return if a & 1 == 0 { (w >> 8) as u8 } else { w as u8 };
                 }
-                _ => 0xFF,
-            },
+                match &self.console.media {
+                    Media::Cart(cart) => {
+                        if !self.console.has_cart_prot && cart.board == Board::Pvc {
+                            self.console.pvc.read_byte((a & 0x1FFF) as usize)
+                        } else {
+                            cart.read_p_bank_byte(self.console.p_bank_offset, a & 0xF_FFFF)
+                        }
+                    }
+                    _ => 0xFF,
+                }
+            }
             0x300000..=0x31FFFF => {
                 if a & 1 == 0 {
                     self.console.pads[0].cnt_byte()
@@ -1856,16 +2013,23 @@ impl M68kView<'_> {
                 Media::Cart(cart) => cart.read_p_fixed_word(a),
                 Media::None => 0xFFFF,
             },
-            0x2FE000..=0x2FFFFF => match &self.console.media {
-                Media::Cart(cart) => {
-                    if cart.board == Board::Pvc {
-                        self.console.pvc.read_word((a & 0x1FFE) as usize)
-                    } else {
-                        cart.read_p_bank_word(self.console.p_bank_offset, a & 0xF_FFFE)
-                    }
+            0x2FE000..=0x2FFFFF => {
+                if self.console.has_cart_prot
+                    && let Some(w) = self.console.read_cart_prot_bank_word(a)
+                {
+                    return w;
                 }
-                _ => 0xFFFF,
-            },
+                match &self.console.media {
+                    Media::Cart(cart) => {
+                        if !self.console.has_cart_prot && cart.board == Board::Pvc {
+                            self.console.pvc.read_word((a & 0x1FFE) as usize)
+                        } else {
+                            cart.read_p_bank_word(self.console.p_bank_offset, a & 0xF_FFFE)
+                        }
+                    }
+                    _ => 0xFFFF,
+                }
+            }
             0x3C0000..=0x3DFFFF => self.console.lspc.read_register(a),
             0x400000..=0x7FFFFF => self.console.lspc.read_palette(((a >> 1) & 0x0FFF) as usize),
             0xC00000..=0xCFFFFF => self.console.read_bios_word(a - 0xC00000),
@@ -1894,7 +2058,14 @@ impl M68kView<'_> {
                 }
             }
             0x200000..=0x2FFFFF => {
-                if let Media::Cart(cart) = &self.console.media {
+                if self.console.has_cart_prot {
+                    let (word, mask) = if a & 1 == 0 {
+                        (u16::from(val) << 8, 0xFF00)
+                    } else {
+                        (u16::from(val), 0x00FF)
+                    };
+                    self.console.write_cart_bank_word(a, word, mask, val);
+                } else if let Media::Cart(cart) = &self.console.media {
                     if cart.board == Board::Pvc && a >= 0x2FE000 {
                         if let Some(off) = self.console.pvc.write_byte((a & 0x1FFF) as usize, val) {
                             self.console.p_bank_offset = off;
@@ -1989,7 +2160,9 @@ impl M68kView<'_> {
                 }
             }
             0x200000..=0x2FFFFF => {
-                if let Media::Cart(cart) = &self.console.media {
+                if self.console.has_cart_prot {
+                    self.console.write_cart_bank_word(a, val, 0xFFFF, val as u8);
+                } else if let Media::Cart(cart) = &self.console.media {
                     if cart.board == Board::Pvc && a >= 0x2FE000 {
                         if let Some(off) = self.console.pvc.write_word((a & 0x1FFE) as usize, val) {
                             self.console.p_bank_offset = off;
@@ -2037,7 +2210,15 @@ impl M68kBus for M68kView<'_> {
         if (0x000080..0x2FE000).contains(&a) {
             if a < 0x100000 {
                 return match &self.console.media {
-                    Media::Cart(cart) => cart.read_p_fixed_byte(a),
+                    Media::Cart(cart) => {
+                        if self.console.has_cart_prot
+                            && let Some(w) = self.console.cart_prot.read_lo_rom_word(a, &cart.p_rom)
+                        {
+                            if a & 1 == 0 { (w >> 8) as u8 } else { w as u8 }
+                        } else {
+                            cart.read_p_fixed_byte(a)
+                        }
+                    }
                     Media::Cd(cd) => cd.prg_ram[a as usize],
                     Media::None => 0xFF,
                 };
@@ -2047,6 +2228,11 @@ impl M68kBus for M68kView<'_> {
                     Media::Cd(cd) => cd.prg_ram[a as usize],
                     _ => self.console.work_ram[(a as usize) & 0xFFFF],
                 };
+            }
+            if self.console.has_cart_prot
+                && let Some(w) = self.console.read_cart_prot_bank_word(a)
+            {
+                return if a & 1 == 0 { (w >> 8) as u8 } else { w as u8 };
             }
             return match &self.console.media {
                 Media::Cart(cart) => {
@@ -2064,7 +2250,15 @@ impl M68kBus for M68kView<'_> {
         if (0x000080..0x2FE000).contains(&a) {
             if a < 0x100000 {
                 return match &self.console.media {
-                    Media::Cart(cart) => cart.read_p_fixed_word(a),
+                    Media::Cart(cart) => {
+                        if self.console.has_cart_prot
+                            && let Some(w) = self.console.cart_prot.read_lo_rom_word(a, &cart.p_rom)
+                        {
+                            w
+                        } else {
+                            cart.read_p_fixed_word(a)
+                        }
+                    }
                     Media::Cd(cd) => {
                         let o = a as usize;
                         u16::from_be_bytes([cd.prg_ram[o], cd.prg_ram[o + 1]])
@@ -2083,6 +2277,11 @@ impl M68kBus for M68kView<'_> {
                         u16::from_be_bytes([self.console.work_ram[o], self.console.work_ram[o + 1]])
                     }
                 };
+            }
+            if self.console.has_cart_prot
+                && let Some(w) = self.console.read_cart_prot_bank_word(a)
+            {
+                return w;
             }
             return match &self.console.media {
                 Media::Cart(cart) => {
@@ -2264,7 +2463,7 @@ impl M68kBus for M68kView<'_> {
 
     #[inline(always)]
     fn read_is_pure(&self, addr: u32) -> bool {
-        (0x000080..0x2FE000).contains(&addr)
+        !self.console.has_cart_prot && (0x000080..0x2FE000).contains(&addr)
     }
 
     #[inline(always)]
@@ -2292,10 +2491,44 @@ impl M68kBus for M68kCartView<'_> {
         let a = addr & 0x00FF_FFFF;
         if (0x000080..0x2FE000).contains(&a) {
             if a < 0x100000 {
+                if self.console.has_cart_prot
+                    && let Some(w) = self.console.cart_prot.read_lo_rom_word(a, &self.cart.p_rom)
+                {
+                    return if a & 1 == 0 { (w >> 8) as u8 } else { w as u8 };
+                }
                 return self.cart.read_p_fixed_byte(a);
             }
             if a < 0x200000 {
                 return self.console.work_ram[(a as usize) & 0xFFFF];
+            }
+            if self.console.has_cart_prot {
+                let p_bank = self.console.p_bank_offset;
+                let work_ram = &self.console.work_ram;
+                let cart = self.cart;
+                let rb = |x: u32| {
+                    let x = x & 0x00FF_FFFF;
+                    if x < 0x10_0000 {
+                        cart.read_p_fixed_byte(x)
+                    } else if x < 0x20_0000 {
+                        work_ram[(x as usize) & 0xFFFF]
+                    } else {
+                        cart.read_p_bank_byte(p_bank, x & 0xF_FFFF)
+                    }
+                };
+                let rw = |x: u32| {
+                    let x = x & 0x00FF_FFFE;
+                    if x < 0x10_0000 {
+                        cart.read_p_fixed_word(x)
+                    } else if x < 0x20_0000 {
+                        let o = (x as usize) & 0xFFFE;
+                        u16::from_be_bytes([work_ram[o], work_ram[o + 1]])
+                    } else {
+                        cart.read_p_bank_word(p_bank, x & 0xF_FFFE)
+                    }
+                };
+                if let Some(w) = self.console.cart_prot.read_bank_word(a, rb, rw) {
+                    return if a & 1 == 0 { (w >> 8) as u8 } else { w as u8 };
+                }
             }
             return self.cart.read_p_bank_byte(self.console.p_bank_offset, a & 0xF_FFFF);
         }
@@ -2307,6 +2540,11 @@ impl M68kBus for M68kCartView<'_> {
         let a = addr & 0x00FF_FFFE;
         if (0x000080..0x2FE000).contains(&a) {
             if a < 0x100000 {
+                if self.console.has_cart_prot
+                    && let Some(w) = self.console.cart_prot.read_lo_rom_word(a, &self.cart.p_rom)
+                {
+                    return w;
+                }
                 return self.cart.read_p_fixed_word(a);
             }
             if a < 0x200000 {
@@ -2315,6 +2553,35 @@ impl M68kBus for M68kCartView<'_> {
                     self.console.work_ram[o],
                     self.console.work_ram[o + 1],
                 ]);
+            }
+            if self.console.has_cart_prot {
+                let p_bank = self.console.p_bank_offset;
+                let work_ram = &self.console.work_ram;
+                let cart = self.cart;
+                let rb = |x: u32| {
+                    let x = x & 0x00FF_FFFF;
+                    if x < 0x10_0000 {
+                        cart.read_p_fixed_byte(x)
+                    } else if x < 0x20_0000 {
+                        work_ram[(x as usize) & 0xFFFF]
+                    } else {
+                        cart.read_p_bank_byte(p_bank, x & 0xF_FFFF)
+                    }
+                };
+                let rw = |x: u32| {
+                    let x = x & 0x00FF_FFFE;
+                    if x < 0x10_0000 {
+                        cart.read_p_fixed_word(x)
+                    } else if x < 0x20_0000 {
+                        let o = (x as usize) & 0xFFFE;
+                        u16::from_be_bytes([work_ram[o], work_ram[o + 1]])
+                    } else {
+                        cart.read_p_bank_word(p_bank, x & 0xF_FFFE)
+                    }
+                };
+                if let Some(w) = self.console.cart_prot.read_bank_word(a, rb, rw) {
+                    return w;
+                }
             }
             return self.cart.read_p_bank_word(self.console.p_bank_offset, a & 0xF_FFFE);
         }
@@ -2326,6 +2593,11 @@ impl M68kBus for M68kCartView<'_> {
         let a = addr & 0x00FF_FFFE;
         if (0x000080..0x2FE000).contains(&a) {
             if a < 0x100000 {
+                if self.console.has_cart_prot
+                    && let Some(w) = self.console.cart_prot.read_lo_rom_word(a, &self.cart.p_rom)
+                {
+                    return w;
+                }
                 return self.cart.read_p_fixed_word(a);
             }
             if a < 0x200000 {
@@ -2334,6 +2606,35 @@ impl M68kBus for M68kCartView<'_> {
                     self.console.work_ram[o],
                     self.console.work_ram[o + 1],
                 ]);
+            }
+            if self.console.has_cart_prot {
+                let p_bank = self.console.p_bank_offset;
+                let work_ram = &self.console.work_ram;
+                let cart = self.cart;
+                let rb = |x: u32| {
+                    let x = x & 0x00FF_FFFF;
+                    if x < 0x10_0000 {
+                        cart.read_p_fixed_byte(x)
+                    } else if x < 0x20_0000 {
+                        work_ram[(x as usize) & 0xFFFF]
+                    } else {
+                        cart.read_p_bank_byte(p_bank, x & 0xF_FFFF)
+                    }
+                };
+                let rw = |x: u32| {
+                    let x = x & 0x00FF_FFFE;
+                    if x < 0x10_0000 {
+                        cart.read_p_fixed_word(x)
+                    } else if x < 0x20_0000 {
+                        let o = (x as usize) & 0xFFFE;
+                        u16::from_be_bytes([work_ram[o], work_ram[o + 1]])
+                    } else {
+                        cart.read_p_bank_word(p_bank, x & 0xF_FFFE)
+                    }
+                };
+                if let Some(w) = self.console.cart_prot.read_bank_word(a, rb, rw) {
+                    return w;
+                }
             }
             return self.cart.read_p_bank_word(self.console.p_bank_offset, a & 0xF_FFFE);
         }
@@ -2349,7 +2650,7 @@ impl M68kBus for M68kCartView<'_> {
     #[inline(always)]
     fn read_long(&mut self, addr: u32, at: u64) -> u32 {
         let a = addr & 0x00FF_FFFE;
-        if (0x000080..0x2FDFFD).contains(&a) {
+        if !self.console.has_cart_prot && (0x000080..0x2FDFFD).contains(&a) {
             if a < 0x0F_FFFD {
                 return self.cart.read_p_fixed_long(a);
             }
@@ -2370,7 +2671,7 @@ impl M68kBus for M68kCartView<'_> {
     #[inline(always)]
     fn fetch_long(&mut self, addr: u32, at: u64) -> u32 {
         let a = addr & 0x00FF_FFFE;
-        if (0x000080..0x2FDFFD).contains(&a) {
+        if !self.console.has_cart_prot && (0x000080..0x2FDFFD).contains(&a) {
             if a < 0x0F_FFFD {
                 return self.cart.read_p_fixed_long(a);
             }
@@ -2443,7 +2744,7 @@ impl M68kBus for M68kCartView<'_> {
 
     #[inline(always)]
     fn read_is_pure(&self, addr: u32) -> bool {
-        (0x000080..0x2FE000).contains(&addr)
+        !self.console.has_cart_prot && (0x000080..0x2FE000).contains(&addr)
     }
 
     #[inline(always)]
@@ -2652,9 +2953,9 @@ impl Z80Bus for Z80View<'_> {
 }
 
 impl Stateful for Console {
-    /// Complete Neo Geo console savestate (version 2; loads version 1 with `audio_phase = 0.0`).
+    /// Complete Neo Geo console savestate (version 3; loads v1 and v2).
     fn state(&mut self, io: &mut StateIo) {
-        io.section(*b"NGEM", 2, |io, ver| {
+        io.section(*b"NGEM", 3, |io, ver| {
             self.m68k.state(io);
             self.z80.state(io);
             self.lspc.state(io);
@@ -2698,6 +2999,27 @@ impl Stateful for Console {
             } else if io.loading() {
                 self.audio_phase = 0.0;
             }
+            if ver >= 3 {
+                self.cart_prot.state(io);
+                let mut has_sram = !self.cart_s_ram.is_empty();
+                has_sram.state(io);
+                if has_sram {
+                    self.cart_s_ram.state(io);
+                } else if io.loading() {
+                    self.cart_s_ram.clear();
+                }
+            } else if io.loading() {
+                match &self.media {
+                    Media::Cart(cart) => {
+                        self.cart_prot = CartProt::from_scheme(cart.scheme, &cart.side);
+                        self.has_cart_prot = !matches!(self.cart_prot, CartProt::None);
+                    }
+                    _ => {
+                        self.cart_prot = CartProt::None;
+                        self.has_cart_prot = false;
+                    }
+                }
+            }
             if io.loading() {
                 self.frame_m68k_start = self.m68k.cycles();
                 self.next_line_cycle =
@@ -2705,6 +3027,96 @@ impl Stateful for Console {
                 self.audio_out.clear();
             }
         });
+    }
+}
+
+/// Render one scanline of a CMC42 (Mode 1) or CMC50 (Mode 2) banked S-ROM fix layer
+/// on top of the LSPC2 sprite/backdrop framebuffer row.
+///
+/// Source: NeoGeo Development Wiki (`wiki.neogeodev.org`), "Fix layer bankswitching".
+fn render_banked_fix_line(
+    y: usize,
+    row_out: &mut [u8],
+    vram_low: &[u16; 0x8000],
+    s_tiles: &[u8],
+    bank_type: u8,
+    palette_words: &[u16; 0x1000],
+    shadow: bool,
+) {
+    let s_len = s_tiles.len();
+    if s_len < 32 {
+        return;
+    }
+    let addr_mask = s_len - 1;
+    let is_pow2 = s_len.is_power_of_two();
+    let tile_y = (y >> 3) + 2;
+    let py = y & 7;
+
+    let mut garou_offsets = [0usize; 34];
+    if bank_type == 1 {
+        let mut bank = 0usize;
+        let mut k = 0usize;
+        let mut gy = 0usize;
+        while gy < 32 && 0x7580 + k < vram_low.len() {
+            if vram_low[0x7500 + k] == 0x0200 && (vram_low[0x7580 + k] & 0xFF00) == 0xFF00 {
+                bank = usize::from(vram_low[0x7580 + k] & 3);
+                garou_offsets[gy] = bank;
+                gy += 1;
+            }
+            garou_offsets[gy] = bank;
+            gy += 1;
+            k += 2;
+        }
+    }
+
+    let mut fix_pal = [[0u8; 4]; 256];
+    for (i, slot) in fix_pal.iter_mut().enumerate() {
+        *slot = neo_color_to_rgba(palette_words[i], shadow);
+    }
+
+    let row_px = row_out.as_chunks_mut::<4>().0;
+    for tile_x in 0..40usize {
+        let entry = vram_low[0x7000 + tile_x * 32 + tile_y];
+        let mut code = usize::from(entry & 0x0FFF);
+        if bank_type == 1 {
+            code += 0x1000 * (garou_offsets[(tile_y.wrapping_sub(2)) & 31] ^ 3);
+        } else if bank_type == 2 {
+            let v_idx = 0x7500 + ((tile_y.wrapping_sub(1)) & 31) + 32 * (tile_x / 6);
+            let shift = (5 - (tile_x % 6)) * 2;
+            let bank = (usize::from(vram_low[v_idx] >> shift) & 3) ^ 3;
+            code += 0x1000 * bank;
+        }
+
+        let raw_off = (code << 5) | py;
+        let base = if is_pow2 { raw_off & addr_mask } else { raw_off % s_len };
+        if base + 24 >= s_len {
+            continue;
+        }
+        let b0 = s_tiles[base + 16];
+        let b1 = s_tiles[base + 24];
+        let b2 = s_tiles[base];
+        let b3 = s_tiles[base + 8];
+        if (b0 | b1 | b2 | b3) == 0 {
+            continue;
+        }
+        let pal_base = usize::from(entry >> 12) * 16;
+        let pal_slice = &fix_pal[pal_base..pal_base + 16];
+        let dst = &mut row_px[tile_x * 8..tile_x * 8 + 8];
+        let pixels = [
+            usize::from(b0 & 0x0F),
+            usize::from(b0 >> 4),
+            usize::from(b1 & 0x0F),
+            usize::from(b1 >> 4),
+            usize::from(b2 & 0x0F),
+            usize::from(b2 >> 4),
+            usize::from(b3 & 0x0F),
+            usize::from(b3 >> 4),
+        ];
+        for (x, p) in pixels.into_iter().enumerate() {
+            if p != 0 {
+                dst[x] = pal_slice[p];
+            }
+        }
     }
 }
 
@@ -3127,6 +3539,10 @@ mod tests {
         let cart = Cartridge {
             title_id: "test".into(),
             board: Board::Standard,
+            scheme: CartScheme::Standard,
+            side: ngemu_cart_prot::DecryptSideData::default(),
+            fix_bank_type: 0,
+            shortname: None,
             ngh_id: 0x0001,
             p_rom,
             s_rom: Vec::new(),
@@ -3151,5 +3567,48 @@ mod tests {
         c.apply_soft_dip_overrides();
         assert_eq!(c.work_ram[0xFD8A], 7);
         assert_eq!(c.work_ram[0xFD8B], 1);
+    }
+
+    #[test]
+    fn banked_fix_mode_2_selects_tile_group_bank_from_vram_7500() {
+        let mut s_tiles = vec![0u8; 0x8_0000]; // 512 KiB (4 banks of 4,096 tiles)
+        // Put solid color index 1 pixels in row 0 of tile 0 in bank 2 (code 0x2000).
+        let tile_off = 0x2000usize * 32;
+        s_tiles[tile_off + 16] = 0x11; // pixels 0..1 = index 1
+        let mut vram = [0u16; 0x8000];
+        // Screen tile (0, 0) corresponds to tile_y = 2, VRAM col-major $7000 + 2.
+        vram[0x7002] = 0x0000; // palette 0, tile code 0
+        // Mode 2 index for (tile_x=0, tile_y=2): $7500 + ((2 - 1) & 31) + 0 = $7501.
+        // Column 0 uses bits 11..10 (shift 10). Desired bank 2 is XOR'd with 3 => raw bits 1.
+        vram[0x7501] = 1 << 10;
+        let mut pal = [0u16; 0x1000];
+        pal[1] = 0x4F00; // bright red (R=31, G=0, B=0, dark=0)
+        let mut row = [0u8; SCREEN_WIDTH * 4];
+        render_banked_fix_line(0, &mut row, &vram, &s_tiles, 2, &pal, false);
+        assert_eq!(&row[0..4], &neo_color_to_rgba(0x4F00, false));
+    }
+
+    #[test]
+    fn cart_prot_savestate_roundtrips_under_ngem_v3() {
+        let mut c = Console::new();
+        let side = ngemu_cart_prot::DecryptSideData::default();
+        c.cart_prot =
+            CartProt::from_scheme(CartScheme::Sma(ngemu_cart_prot::SmaVariant::Kof2000), &side);
+        c.has_cart_prot = true;
+        // Advance KOF 2000 SMA LFSR RNG once by reading $2FFFD8.
+        let r0 = c.cart_prot.read_bank_word(0x2F_FFD8, |_| 0, |_| 0);
+        assert_eq!(r0, Some(0x2345));
+
+        let saved = c.save_state();
+        let mut restored = Console::new();
+        restored.cart_prot =
+            CartProt::from_scheme(CartScheme::Sma(ngemu_cart_prot::SmaVariant::Kof2000), &side);
+        restored.has_cart_prot = true;
+        restored.load_state(&saved).expect("v3 load");
+
+        let next_orig = c.cart_prot.read_bank_word(0x2F_FFD8, |_| 0, |_| 0);
+        let next_restored = restored.cart_prot.read_bank_word(0x2F_FFD8, |_| 0, |_| 0);
+        assert_eq!(next_orig, next_restored);
+        assert_ne!(next_orig, r0);
     }
 }

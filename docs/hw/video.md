@@ -75,7 +75,10 @@ brightness.
      palette.
 3. **Fix layer overlay (`fix_enabled`):** Draws the 40-column 8x8 tile HUD strip from VRAM
    `$7000..$74FF`, sourcing tile data from `SFIX` (when `use_bios_fix` is active), cartridge S-ROM,
-   or Neo Geo CD `fix_ram`, writing opaque pixels over the sprite layer.
+   or Neo Geo CD `fix_ram`, writing opaque pixels over the sprite layer. When a `CMC42` or `CMC50`
+   cartridge selects banked fix Mode 1 (line-based `$7500/$7580` control pairs) or Mode 2
+   (tile-group `$7500 + ((y - 1) & 31) + 32 * (x / 6)` banking), `ngemu-core` composites the banked
+   fix scanline directly over the LSPC2 sprite/backdrop row.
 4. **Raster timer and VBlank:** Decrements the 32-bit pixel timer by 384 pixels (firing
    `timer_irq_pending` on underflow if enabled in `REG_LSPCMODE`), advances the scanline counter,
    and raises `vblank_irq_pending` when entering line `$1F0` (advancing `auto_anim_counter`).

@@ -6,9 +6,17 @@ Z80, and YM2610 buses (`P`, `S`, `M`, `V`, and `C` ROMs), implemented in
 
 ## Supported formats
 
-- **MAME `.zip` ROM sets (unencrypted / decrypted):** Classifies `P`, `S`, `M`, `V`, and `C` files
-  from standard MAME naming conventions (`*-p1.rom`, `*-c1.rom`, `.p1`, `.sp1`, `.s1`, `.m1`,
-  `.v1`, decrypted `*d-*.rom`).
+- **MAME `.zip` ROM sets (encrypted, protected, unencrypted, and merged):**
+  `crates/ngemu-cart-prot` matches archive entries by IEEE CRC-32 and uncompressed size against
+  the 283-set Neo Geo MVS manifest (163 parents, 120 clones), loading root parent ROMs cleanly
+  from merged archives (such as `kof2000.zip` containing a `kof2000n/` clone subdirectory),
+  performing post-load layout rearrangements (`SwapP1Halves`, `SwapCChunks6M`, `SwapCChunks8M`,
+  `CopyAdpcmB`, etc.), decrypting protected ROMs, and attaching runtime protection devices
+  (`CMC42`, `CMC50`, `SMA`, `PCM2`, `KOF2002`, `PVC`, `NEO-MVH`, `ALPHA-8921`, `KOF98`, `MSlugX`,
+  `SBP`, `KOG`, 8 KiB cart SRAM, and audited bootlegs).
+- **Unlisted / decrypted MAME `.zip` fallback:** Archives that do not match a manifest entry
+  fall back to filename classification (`*-p1.rom`, `*-c1.rom`, `.p1`, `.sp1`, `.s1`, `.m1`,
+  `.v1`, decrypted `*d-*.rom`) while ignoring clone subdirectories when root ROMs are present.
   - Automatically detects byte-swapped (little-endian) P-ROMs via the 7-byte `"NEO-GEO"` vs
     `"EN-OEG"+"O"` header at `$000100` (across all header version bytes such as `$00`, `$01`,
     `$10`), handles 2 MiB P1 ROMs whose fixed 1 MiB bank sits in the upper half, and normalizes
@@ -58,7 +66,6 @@ Z80, and YM2610 buses (`P`, `S`, `M`, `V`, and `C` ROMs), implemented in
 - NeoGeo Development Wiki (`wiki.neogeodev.org`): "68k memory map", "Bankswitching", "NEO-PVC",
   "Cartridge header", "V ROM", "PCM".
 - TerraOnion `.neo` file format specification.
-- Proprietary cartridge encryption ASICs (`CMC42`, `CMC50`, `SMA`, `PCM2`, `PVC` ROM ciphers) are
-  not included in this pure from-scratch core; unencrypted and decrypted MAME `.zip` sets and
-  `.neo` files run directly.
-- Some mixed-size MVS C-ROM sets with uneven bank pairs can display scrambled sprite tiles.
+- Audited `BSD-3-Clause` MAME `mame0289` sources (isolated in `crates/ngemu-cart-prot`, see
+  [Attribution](../../ATTRIBUTION.md)) for cartridge ROM decryption, protection devices, and the
+  283-set MVS manifest.

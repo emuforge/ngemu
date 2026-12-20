@@ -10,13 +10,13 @@ on ngemu belongs in the
 |---|---|---|
 | MC68000 CPU | `forge-m68000` (in `forge`) | Working: full 68000 instruction set and exception frames; verified against `SingleStepTests/m68000` |
 | Z80 sound CPU | `forge-z80` (in `ngemu-core`) | Working: 4 MHz Z80 with 4 switchable M1 banks (cartridge) or 64 KiB Z80 RAM (CD), 68k-Z80 latch, and NMI handshaking |
-| LSPC2 video | `forge-ng-video` (in `forge`) | Working: 381 sprites (96/line), 40x32 fix layer, H/V shrink (generated L0 table), auto-animation, dual-bank 16-bit palette RAM with dark/shadow bits, raster timer IRQ |
+| LSPC2 video | `forge-ng-video` + `ngemu-core` | Working: 381 sprites (96/line), 40x32 fix layer with CMC42/CMC50 banked fix Modes 1 and 2, H/V shrink (generated L0 table), auto-animation, dual-bank 16-bit palette RAM with dark/shadow bits, raster timer IRQ |
 | YM2610 audio | `forge-ym2610` (in `forge`) | Working: 4 FM channels, 3 SSG channels (`forge-ym2149`), 6 ADPCM-A channels, 1 ADPCM-B channel, Timers A/B, plus Red Book CDDA mixing on CD |
-| Cartridges (MVS / AES) | `crates/ngemu-core` | Working: unencrypted/decrypted MAME `.zip` sets and `.neo` images, split `V1x`/`V2x` ADPCM-A/B ROM buses, `NEO-273` inverted `!C_A20` and `PROG42G-COM` inverted-`A21` P2 normalization, `$2FFFF0` banking, `NEO-PVC` RAM/color-pack/banking |
+| Cartridges (MVS / AES) | `crates/ngemu-core` + `crates/ngemu-cart-prot` | Working: 283-set MVS CRC-32 manifest with encrypted/protected cart decryption and runtime devices (`CMC42`, `CMC50`, `SMA`, `PCM2`, `KOF2002`, `PVC`, `NEO-MVH`, `ALPHA-8921`, `KOF98`, `MSlugX`, bootlegs), merged `.zip` parent/clone isolation, unencrypted/decrypted `.zip` and `.neo` fallback, split `V1x`/`V2x` ADPCM buses, `$2FFFF0` banking |
 | Neo Geo CD / CDZ | `crates/ngemu-core` | Working: 7 MiB DRAM banks, LC8953 `$FF007E` DMA modes, ISO-9660 `IPL.TXT` / `BIOSF_LOADFILE` / `BIOSF_UPLOAD` / `.OBJ` RLE sprites / `.PAT` patching, `NEO-GRC` vectored IRQs, CDDA, 8 KiB backup RAM |
 | Built-in BIOS, SFIX, SM1 | `forge-ng-bios` (in `forge`) | Working: open-source MVS/AES and Neo Geo CD 68k BIOS with Soft DIPs (Free Play, Difficulty, Blood & violence), 8x8 SFIX font, and SM1 Z80 sound driver |
 | I/O, saves, and RTC | `crates/ngemu-core` | Working: 2-player 4-button arcade/AES/CD pads, MVS Coin/Service, 64 KiB MVS SRAM, 2 KiB memory card (Shared/Per-Game/Off), 8 KiB CD backup RAM, NEC uPD4990A RTC, 8-frame watchdog |
-| Savestates and determinism | `crates/ngemu-core` | Working: versioned `forge-state` (`NGEM` v2) roundtrip verified across MVS, AES, and Neo Geo CD ([Savestates](savestates.md)) |
+| Savestates and determinism | `crates/ngemu-core` | Working: versioned `forge-state` (`NGEM` v3, loads v1/v2, with `CPRT` protection state) roundtrip verified across MVS, AES, and Neo Geo CD ([Savestates](savestates.md)) |
 
 ## The app
 
@@ -47,11 +47,6 @@ None. All ten commandments are kept; per-game results are published in the
 
 ## Known gaps and guesses
 
-- **Encrypted cartridge ASICs ([Cartridges](hw/cartridges.md)):** Proprietary ROM cipher ASICs
-  (`CMC42`, `CMC50`, `SMA`, `PCM2`, `PVC` ROM encryption) are not implemented; unencrypted and
-  decrypted MAME `.zip` sets and `.neo` files are supported directly.
-- **Mixed-size MVS C-ROM sets:** Some MVS cartridge dumps with uneven C-ROM bank pairs show
-  scrambled sprite tiles (their Neo Geo CD versions render cleanly where available).
 - **Built-in `CARD` ([Built-in BIOS](hw/bios.md)):** `CARD` (`$C00468`) supports format, search,
   load, save, and delete on the 2 KiB memory card SRAM; an interactive built-in card manager UI is
   not included.

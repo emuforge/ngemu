@@ -20,4 +20,5 @@ forge-state.workspace = true
 forge-ym2610.workspace = true
 forge-z80.workspace = true
 forge-zip.workspace = true
+ngemu-cart-prot = { path = "../ngemu-cart-prot" }
 sha1 = "0.10"
