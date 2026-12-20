@@ -49,11 +49,34 @@ repository. What this cannot rule out: a routine that behaves identically at the
 boundary can resemble the original, and an agent that wrote it may have known of
 the original from training.
 
+## Ported cartridge decryption, protection, and manifest (`crates/ngemu-cart-prot`, BSD-3-Clause)
+
+By owner decision, `crates/ngemu-cart-prot` is isolated in its own `BSD-3-Clause`
+crate (`crates/ngemu-cart-prot/LICENSE`) and ported from audited `BSD-3-Clause`
+sources of pinned MAME `mame0289` (annotated tag
+`d0b7160e54874fa58f553614db373d73100d5ecb`, commit
+`f34f02505e32c1993c6a782b6814232cbfc74e36`):
+
+- `src/mame/snk/neogeo.cpp`, `src/mame/snk/neopcb.cpp` (`BSD-3-Clause`)
+- `src/devices/bus/neogeo/cmc.cpp`, `cmc.h`, `prot_cmc.cpp`, `prot_cmc.h` (`BSD-3-Clause`)
+- `src/devices/bus/neogeo/pcm2.cpp`, `pcm2.h`, `prot_pcm2.cpp`, `prot_pcm2.h` (`BSD-3-Clause`)
+- `src/devices/bus/neogeo/sma.cpp`, `sma.h`, `prot_sma.cpp`, `prot_sma.h` (`BSD-3-Clause`)
+- `src/devices/bus/neogeo/pvc.cpp`, `pvc.h`, `prot_pvc.cpp`, `prot_pvc.h` (`BSD-3-Clause`)
+- `src/devices/bus/neogeo/kof2k2.cpp`, `kof2k2.h`, `prot_kof2k2.cpp` (`BSD-3-Clause`)
+- `src/devices/bus/neogeo/fatfury2.cpp`, `fatfury2.h`, `prot_fatfury2.cpp`, `prot_fatfury2.h` (`BSD-3-Clause`)
+- `src/devices/bus/neogeo/kof98.h`, `prot_kof98.cpp`, `mslugx.h`, `prot_mslugx.cpp` (`BSD-3-Clause`)
+- `src/devices/bus/neogeo/sbp.cpp`, `prot_misc.cpp`, `boot_misc.cpp`, `boot_kof2k2.cpp`,
+  `boot_svc.cpp`, `boot_kof2k3.cpp`, `prot_kof2k3bl.cpp`, `boot_cthd.cpp`, `prot_cthd.cpp`,
+  `boot_kof10th.cpp` (`BSD-3-Clause`)
+- `src/devices/machine/alpha_8921.cpp`, `alpha_8921.h` (`BSD-3-Clause`)
+
+The rest of `ngemu` remains our own `MPL-2.0` implementation written from public
+documentation and tests.
+
 ## Not used
 
-- The source code of any other Neo Geo emulator (including MAME, FBNeo, Geolith,
-  ares, GnGeo, NeoCD-Libretro, Nebula, Kawaks, and Raine), in any language or
-  form, and any HDL/FPGA core.
+- The source code of FBNeo, Geolith, ares, GnGeo, NeoCD-Libretro, Nebula,
+  Kawaks, Raine, MAME 2003 / 2010, or any HDL/FPGA core.
 - SNK's MVS, AES, or Neo Geo CD BIOS, SFIX, SM1, or L0 ROM bytes or any
   disassembly of them.
 - Leaked or confidential documents or SDKs.

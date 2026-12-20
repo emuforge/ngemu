@@ -1,0 +1,16 @@
+[package]
+name = "ngemu-cart-prot"
+description = "Neo Geo MVS cartridge ROM decryption, runtime protection devices, and ROM set manifest (ported from BSD-3-Clause MAME mame0289 sources)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "BSD-3-Clause"
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+forge-state.workspace = true
+forge-zip.workspace = true
