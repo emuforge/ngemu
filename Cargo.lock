@@ -1407,7 +1407,7 @@ dependencies = [
 
 [[package]]
 name = "ngemu"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "forge-app",
  "forge-disc",
@@ -1419,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "ngemu-cart-prot"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "forge-state",
  "forge-zip",
@@ -1427,7 +1427,7 @@ dependencies = [
 
 [[package]]
 name = "ngemu-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "forge-disc",
  "forge-m68000",
@@ -1443,7 +1443,7 @@ dependencies = [
 
 [[package]]
 name = "ngemu-dev"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "forge-disc",
  "forge-firmware",
@@ -1454,7 +1454,7 @@ dependencies = [
 
 [[package]]
 name = "ngemu-lab"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "forge-disc",
  "forge-sweep",
@@ -1463,7 +1463,7 @@ dependencies = [
 
 [[package]]
 name = "ngemu-libretro"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "forge-c",
  "forge-disc",
@@ -1474,14 +1474,14 @@ dependencies = [
 
 [[package]]
 name = "ngemu-turbo"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "forge-extra-speed",
 ]
 
 [[package]]
 name = "ngemu-wasm"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "forge-wasm",
  "ngemu",

@@ -31,7 +31,7 @@ emuforge emulators alongside SNK Neo Geo (MVS, AES, and Neo Geo CD / CDZ) hardwa
 
 | Hardware | State |
 |---|---|
-| Cartridge formats: MAME `.zip` ROM sets (unencrypted/decrypted) and `.neo` single-file ROMs | done |
+| Cartridge formats: MAME `.zip` ROM sets (encrypted, protected, merged, unencrypted and decrypted) and `.neo` single-file ROMs | done |
 | Disc formats: `.cue`/`.bin`, `.chd`, and `.zip`-wrapped disc images via `forge-disc` | done |
 | Cartridge system mode (`MVS` / `AES`), `Region` (`Auto`/`Japan`/`USA`/`Europe`), MVS DIPs (`Free Play`, `Service / Test Mode`), and Soft DIPs (`Difficulty`, `Blood & violence`) | done |
 | Neo Geo CD / CDZ models (`Auto`, `Front Loader`, `Top Loader`, `CDZ`) | started: core CD/CDZ hardware and high-level BIOS done; cycle-exact 1x/2x drive pacing planned |
@@ -44,7 +44,7 @@ emuforge emulators alongside SNK Neo Geo (MVS, AES, and Neo Geo CD / CDZ) hardwa
 | Built-in MVS/AES 68k BIOS, 8x8 SFIX font, and SM1 Z80 sound driver replacements | done |
 | Built-in Neo Geo CD / CDZ 68k BIOS replacement (`BIOSF_*`, `IPL.TXT` / ISO-9660 loader, `.OBJ` RLE, `.PAT`, CDDA, memory card) | done |
 | 2-player Neo Geo arcade stick / AES / CD pads (`A` to `D`, `Start`, `Select`) and MVS `Coin` / `Service` | done |
-| Encrypted cartridge ASIC ciphers (`CMC42`, `CMC50`, `SMA`, `PCM2`, `PVC` ROM encryption) | planned (decrypted MAME `.zip` and `.neo` sets run directly) |
+| Encrypted and protected cartridges (`CMC42`, `CMC50`, `SMA`, `PCM2`, `PVC` and the others in [Cartridges](hw/cartridges.md)), by a manifest of 283 sets | done |
 
 ## Extras
 

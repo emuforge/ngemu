@@ -1,7 +1,7 @@
 # SNK Neo Geo games, with built-in BIOS
 
-ngemu plays games for the SNK Neo Geo MVS, AES, and Neo Geo CD / CDZ from unencrypted or decrypted
-MAME `.zip` sets, `.neo` cartridge images, and `.cue`/`.bin`, `.chd`, or zipped CD images.
+ngemu plays games for the SNK Neo Geo MVS, AES, and Neo Geo CD / CDZ from MAME `.zip` sets (encrypted
+and merged ones too), `.neo` cartridge images, and `.cue`/`.bin`, `.chd`, or zipped CD images.
 **There is no proprietary BIOS, SFIX, SM1, or L0 ROM to supply:** ngemu includes its own
 open-source replacements for both MVS/AES and Neo Geo CD / CDZ, so **your own game is the only file
 it needs**.

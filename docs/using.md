@@ -7,8 +7,8 @@ savestates, and use ngemu across supported platforms.
 
 ngemu opens SNK Neo Geo cartridges and discs directly:
 
-- **Cartridges (MVS / AES):** unencrypted or decrypted MAME `.zip` ROM sets and TerraOnion `.neo`
-  single-file images.
+- **Cartridges (MVS / AES):** MAME `.zip` ROM sets as they are, encrypted and merged ones too,
+  decrypted sets, and TerraOnion `.neo` single-file images.
 - **Discs (Neo Geo CD / CDZ):** `.cue`/`.bin`, `.chd`, and `.zip`-wrapped disc images (via
   `forge-disc`).
 

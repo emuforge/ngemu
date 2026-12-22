@@ -4,6 +4,21 @@ Versioned release notes for ngemu. Per-game test results live in the
 [compatibility database](https://emuforge.org/emulators/ngemu/compatibility/), never in release
 notes.
 
+## 0.1.2
+
+Encrypted and protected cartridges.
+
+- **MAME `.zip` sets as they are:** a set is recognized by the checksums of its files, from a manifest of
+  283 MVS sets, and its ROMs are decrypted as it loads. The protection devices on the cartridges run too:
+  CMC42, CMC50, SMA, PCM2, PVC and the others that [Cartridges](hw/cartridges.md) lists.
+- **Merged sets:** a `.zip` that also has the clones' files loads the parent game.
+- **Text layer:** the banked fix layer of the CMC42 and CMC50 cartridges is drawn.
+- **Service / Test Mode (MVS)** is a setting of each cartridge game. It is the first DIP switch of the arcade board.
+- **Savestates** have the state of the cartridge's protection. Those of earlier versions still load.
+
+The decryption, the protection devices and the manifest are a crate of their own, ported from MAME's
+BSD-3-Clause sources ([Attribution](../ATTRIBUTION.md)).
+
 ## 0.1.1
 
 The same emulation as 0.1.0, now with the 68000, the video chip, the YM2610 and the built-in BIOS that
