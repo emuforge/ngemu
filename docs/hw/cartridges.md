@@ -29,6 +29,11 @@ Z80, and YM2610 buses (`P`, `S`, `M`, `V`, and `C` ROMs), implemented in
   - Separates early pre-`NEO-PCM` split-bus V-ROM sets (`v11`, `v12`, ... on ADPCM-A `SDRAD` and
     `v21`, `v22`, ... on ADPCM-B `SDPAD`) into distinct `v_rom_a` and `v_rom_b` buffers, while
     sharing unified `NEO-PCM` V-ROM sets (`v1`, `v2`, ...) across both channels.
+  - Infers `NEO-CMC` type-2 fix-layer bankswitching for unlisted decrypted KOF 2000 dumps
+    (NGH `$0257`) with S-ROMs larger than 128 KiB, and reverses the four 128 KiB banks of the
+    legacy pre-decrypted `257d-s1.rom` layout (CRC-32 `0x8d1f51fd`) from logical `[3, 2, 1, 0]`
+    order into the hardware `[0, 1, 2, 3]` order expected by `NEO-CMC`'s inverted (`^ 3`) VRAM
+    bank bits.
 - **TerraOnion `.neo` single-file images:** Reads the 4 KiB `"NEO"` header followed by raw `P`,
   `S`, `M`, `V1`, `V2`, and pre-interleaved `C` blocks.
 

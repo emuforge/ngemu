@@ -261,7 +261,7 @@ impl Cartridge {
     #[allow(clippy::too_many_arguments)]
     fn finalize_with_prot(
         p_rom: Vec<u8>,
-        s_rom: Vec<u8>,
+        mut s_rom: Vec<u8>,
         m_rom: Vec<u8>,
         v_rom_a: Vec<u8>,
         v_rom_b: Vec<u8>,
@@ -286,6 +286,25 @@ impl Cartridge {
         } else {
             Board::Standard
         };
+
+        // Unlisted decrypted `.neo`/`.zip` sets with banked S-ROM (> 128 KiB) carry no
+        // manifest entry, so infer NEO-CMC fix-layer bankswitching mode from the NGH ID.
+        // Source: NeoGeo Development Wiki (`wiki.neogeodev.org`), "Fix layer bankswitching".
+        let fix_bank_type = if shortname.is_none() && fix_bank_type == 0 && s_rom.len() > 0x2_0000 {
+            match ngh_id {
+                0x0257 => 2, // KOF 2000 (CMC50 type-2 tile-group banking)
+                _ => 0,
+            }
+        } else {
+            fix_bank_type
+        };
+
+        // Legacy pre-decrypted KOF 2000 (`257d-s1.rom`, CRC-32 0x8d1f51fd) stores its four
+        // 128 KiB fix banks in pre-inverted logical order [3, 2, 1, 0] rather than the
+        // hardware order [0, 1, 2, 3] expected by NEO-CMC's inverted (`^ 3`) VRAM bank bits.
+        if shortname.is_none() {
+            normalize_fallback_s_rom(ngh_id, &mut s_rom);
+        }
 
         // Compute deterministic SHA-1 title ID over canonical ROM buffers.
         // Split ADPCM-A / ADPCM-B cartridges hash V-A followed by V-B as one
@@ -584,6 +603,44 @@ fn is_neogeo_magic(slice: &[u8]) -> bool {
     (slice.len() >= 7 && &slice[0..7] == b"NEO-GEO") || is_neogeo_magic_swapped(slice)
 }
 
+/// Compute IEEE CRC-32 for cartridge fallback normalization checks.
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for &b in data {
+        c ^= u32::from(b);
+        for _ in 0..8 {
+            c = (c >> 1) ^ (0xEDB8_8320 & (0u32.wrapping_sub(c & 1)));
+        }
+    }
+    !c
+}
+
+/// Reverse 128 KiB banks inside a banked fix-layer `S`-ROM (`[3, 2, 1, 0]` <-> `[0, 1, 2, 3]`).
+fn reverse_s_rom_banks(s_rom: &mut [u8]) {
+    const BANK_SIZE: usize = 0x2_0000;
+    let banks = s_rom.len() / BANK_SIZE;
+    if banks < 2 || !s_rom.len().is_multiple_of(BANK_SIZE) {
+        return;
+    }
+    for i in 0..(banks / 2) {
+        let j = banks - 1 - i;
+        let lo_start = i * BANK_SIZE;
+        let hi_start = j * BANK_SIZE;
+        let (left, right) = s_rom.split_at_mut(hi_start);
+        left[lo_start..lo_start + BANK_SIZE].swap_with_slice(&mut right[..BANK_SIZE]);
+    }
+}
+
+/// Convert known legacy pre-decrypted `S`-ROMs whose 128 KiB fix banks are stored
+/// in pre-inverted logical order into standard hardware order.
+fn normalize_fallback_s_rom(ngh_id: u16, s_rom: &mut [u8]) {
+    // Legacy `257d-s1.rom` (KOF 2000 decrypted dump, 512 KiB, CRC-32 0x8d1f51fd).
+    const KOF2000_DEC_S1_CRC32: u32 = 0x8D1F_51FD;
+    if ngh_id == 0x0257 && s_rom.len() == 0x8_0000 && crc32_ieee(s_rom) == KOF2000_DEC_S1_CRC32 {
+        reverse_s_rom_banks(s_rom);
+    }
+}
+
 /// Interleave MAME odd/even C-ROM pairs (`c1`+`c2`, `c3`+`c4`, ...) into linear
 /// 128-byte Neo Geo 16×16 tiles (`[bp0, bp1, bp2, bp3]` per 8-pixel row).
 ///
@@ -810,21 +867,11 @@ mod tests {
     }
 
     fn make_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        fn crc32(data: &[u8]) -> u32 {
-            let mut c = 0xFFFF_FFFFu32;
-            for &b in data {
-                c ^= u32::from(b);
-                for _ in 0..8 {
-                    c = (c >> 1) ^ (0xEDB8_8320 & (0u32.wrapping_sub(c & 1)));
-                }
-            }
-            !c
-        }
         let mut out = Vec::new();
         let mut cd = Vec::new();
         for &(name, data) in entries {
             let off = out.len() as u32;
-            let crc = crc32(data);
+            let crc = crc32_ieee(data);
             let len = data.len() as u32;
             let nlen = name.len() as u16;
             out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
@@ -989,5 +1036,57 @@ mod tests {
         let cart = Cartridge::from_bytes(&zip_bytes).unwrap();
         assert_eq!(cart.p_rom.len(), 0x200);
         assert_eq!(cart.ngh_id, 0x0042);
+    }
+
+    #[test]
+    fn finalize_enables_type_2_fix_banking_for_unlisted_kof2000_with_banked_s_rom() {
+        let mut p1 = vec![0u8; 0x200];
+        p1[0x100..0x107].copy_from_slice(b"NEO-GEO");
+        p1[0x108..0x10A].copy_from_slice(&0x0257u16.to_be_bytes());
+        let cart_banked = Cartridge::finalize(
+            p1.clone(),
+            vec![0u8; 0x8_0000],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            true,
+            Vec::new(),
+        );
+        assert_eq!(cart_banked.fix_bank_type, 2);
+
+        let cart_unbanked = Cartridge::finalize(
+            p1,
+            vec![0u8; 0x2_0000],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            true,
+            Vec::new(),
+        );
+        assert_eq!(cart_unbanked.fix_bank_type, 0);
+    }
+
+    #[test]
+    fn reverse_s_rom_banks_reorders_four_128k_banks_into_hardware_order() {
+        let mut s_rom = vec![0u8; 0x8_0000];
+        for b in 0..4usize {
+            s_rom[b * 0x2_0000..(b + 1) * 0x2_0000].fill(b as u8);
+        }
+        reverse_s_rom_banks(&mut s_rom);
+        assert_eq!(s_rom[0], 3);
+        assert_eq!(s_rom[0x2_0000], 2);
+        assert_eq!(s_rom[0x4_0000], 1);
+        assert_eq!(s_rom[0x6_0000], 0);
+    }
+
+    #[test]
+    fn normalize_fallback_s_rom_leaves_arbitrary_512k_s_rom_unchanged() {
+        let mut s_rom = vec![0u8; 0x8_0000];
+        for b in 0..4usize {
+            s_rom[b * 0x2_0000..(b + 1) * 0x2_0000].fill((b + 1) as u8);
+        }
+        normalize_fallback_s_rom(0x0257, &mut s_rom);
+        assert_eq!(s_rom[0], 1);
+        assert_eq!(s_rom[0x6_0000], 4);
     }
 }
