@@ -4,6 +4,35 @@ Versioned release notes for ngemu. Per-game test results live in the
 [compatibility database](https://emuforge.org/emulators/ngemu/compatibility/), never in release
 notes.
 
+## 0.1.3
+
+Legacy pre-decrypted banked fix-layer cartridge support and shared `forge` platform upgrades
+across standalone, mobile, and WebAssembly builds.
+
+### Core and cartridges
+
+- **Pre-decrypted KOF 2000 banked fix-layer S-ROM:** Legacy pre-decrypted ROM sets that include a
+  banked 512 KiB fix-layer S-ROM now select the correct banked fix mode instead of rendering
+  corrupted text tiles.
+
+### Platform and ecosystem (`forge` `33bd5a5`)
+
+- **Shared mini-frontend pause menu:** Standalone builds use `forge-app`'s shared in-game pause
+  menu with 16 languages matching the OS locale automatically, DPI-aware landscape and portrait
+  layouts, savestate slot cards with thumbnails, and mouse, keyboard, gamepad, and touch
+  navigation.
+- **Cross-platform savestates (`forge-state` / `EMUFORG`):** Updated shared savestate packaging for
+  interoperability across standalone builds, the [emuforge frontend](https://emuforge.org/frontend/),
+  [emuserver](https://emuforge.org/server/), and [wasmemu](https://emuforge.org/web/).
+- **Android ADPF performance hints:** Reports frame timing to Android's Performance Hint Manager
+  for steadier frame pacing on mobile devices.
+- **WebAssembly and `wasmemu`:** Uses `forge`'s shared `emuforge-worker.mjs` runtime with a 180 ms
+  audio latency cap and `wasmemu-ui.wasm` overlay, with automatic `stable` and `nightly` channel
+  publishing to `wasmemu.emuforge.org`.
+- **Verification and documentation:** Added binary smoke checks (`bins`) to `tools/check.sh` and
+  updated repository documentation for the full emuforge ecosystem (`emuforge` frontend,
+  `emuserver` with on-demand Neo Geo CD disc streaming, and `wasmemu`).
+
 ## 0.1.2
 
 Encrypted and protected cartridges.
