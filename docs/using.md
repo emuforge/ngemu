@@ -124,8 +124,21 @@ paths on macOS/Windows, and app-private storage on Android/iOS.
 - **Savestates:** Ten slots per game (`slot0` to `slot9`) with thumbnails, stored under
   `states/<game id>/`. See [Savestates](savestates.md) for format details.
 
-## Platform notes
+## Platform notes and the emuforge ecosystem
 
+- **Standalone app (`forge-app`):** Ships `forge-app`'s shared mini-frontend in-game pause menu
+  (`F1` / `Escape`), automatically matching the OS locale across 16 languages, with DPI-aware
+  landscape and portrait layouts, savestate slot cards with thumbnails, and full mouse, keyboard,
+  gamepad, and touch navigation.
+- **[emuforge frontend](https://emuforge.org/frontend/):** Multi-system app for Linux, macOS,
+  Windows, Android, and iOS that downloads SHA-256-verified `forge-c` cores on demand and shares
+  battery saves, memory cards, and savestates with standalone builds.
+- **[emuserver](https://emuforge.org/server/):** Self-hosted personal game library server with
+  in-browser play, server streaming, on-demand disc streaming for Neo Geo CD discs, cross-device
+  save and savestate sync, and pairing with the emuforge app.
+- **[wasmemu](https://emuforge.org/web/):** Embeddable WebAssembly player (`<emuforge-player>`
+  and `wasmemu-pack`) serving ngemu's `stable` and `nightly` cores at `wasmemu.emuforge.org` on
+  `forge`'s shared `emuforge-worker.mjs` runtime and `wasmemu-ui.wasm` overlay.
 - **Linux (x86-64 and arm64, glibc and musl):** AppImage and `.tar.gz` bundles, plus standalone
   `ngemu-lab` and libretro/core archives.
 - **macOS (universal: Apple silicon and Intel):** Unpack `ngemu.app` from the `.zip`. Pre-releases
@@ -138,7 +151,8 @@ paths on macOS/Windows, and app-private storage on Android/iOS.
 - **Android (arm64):** Install the signed `.apk`, or load `ngemu_libretro_android.so` from the
   Android libretro zip.
 - **WebAssembly (`wasm32`):** Zero-import `ngemu.wasm` with `emuforge-wasm.mjs` and TypeScript
-  definitions (`ngemu.json`, `emuforge-wasm.d.ts`), supporting cartridges and discs.
+  definitions (`ngemu.json`, `emuforge-wasm.d.ts`), supporting cartridges and discs and served via
+  `wasmemu.emuforge.org`.
 - **Libretro and `forge-c` (`apps/ngemu-libretro`):** The dynamic core library dual-exports both
   standard libretro (`retro_*`) and `forge-c` v0.2 (`emuforge_*`) symbols, with embedded Neo Geo
   controller SVG/layout, icon, and cartridge/disc identification.

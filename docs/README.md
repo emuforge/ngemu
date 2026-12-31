@@ -9,6 +9,23 @@ These pages are built from the `docs/` folder of [the repository](https://github
 at `main`. Per-game test results live in the
 [compatibility database](https://emuforge.org/emulators/ngemu/compatibility/), never in these pages.
 
+## Ecosystem
+
+ngemu runs standalone and across the broader [emuforge](https://emuforge.org) ecosystem:
+
+- **Standalone app:** uses `forge-app`'s shared mini-frontend in-game pause menu with 16 languages
+  matching the OS locale automatically, DPI-aware landscape and portrait layouts, savestate slot
+  cards with thumbnails, and mouse, keyboard, gamepad, and touch navigation.
+- **[emuforge frontend](https://emuforge.org/frontend/):** one multi-system app for Linux, macOS,
+  Windows, Android, and iOS that downloads SHA-256-verified `forge-c` cores on demand and shares
+  MVS backup SRAM, memory cards, Neo Geo CD backup RAM, and savestates with standalone builds.
+- **[emuserver](https://emuforge.org/server/):** self-hosted personal game library server with
+  in-browser play, server streaming, on-demand disc streaming for Neo Geo CD images, cross-device
+  save and savestate sync, and pairing with the emuforge app.
+- **[wasmemu](https://emuforge.org/web/):** embeddable WebAssembly player (`<emuforge-player>`
+  and `wasmemu-pack`) serving ngemu's `stable` and `nightly` browser cores at `wasmemu.emuforge.org`
+  using `forge`'s shared `emuforge-worker.mjs` runtime and `wasmemu-ui.wasm` overlay.
+
 ## Using and building
 
 - **[Using ngemu](using.md)**: running cartridges and CD images, controls, menu settings, saves,

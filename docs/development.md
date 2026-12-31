@@ -6,7 +6,7 @@ You need the Rust toolchain named in `rust-toolchain.toml` (Rust 1.90+, edition 
 cargo build --release
 cargo test --workspace
 tools/check.sh          # everything CI runs; run before every push
-tools/check.sh clippy   # one check only: format, clippy, tests, licenses, or markdown
+tools/check.sh clippy   # one check only: format, clippy, tests, bins, licenses, or markdown
 ```
 
 `tools/check.sh` also uses two tools:
@@ -77,9 +77,10 @@ cargo run --release -p ngemu-dev --features firmware -- compare \
 
 ## External CPU test suites
 
-When `$CHIP_TESTS` points to a local checkout of `SingleStepTests/m68000` (MIT), the integration
-tests in `crates/ng-m68000/tests/` run single-instruction verification against the Motorola 68000
-test vectors. Without `$CHIP_TESTS`, those tests skip cleanly with a printed note.
+MC68000 and Z80 single-instruction verification against `SingleStepTests/m68000` (MIT) and
+`SingleStepTests/z80` (MIT) lives in the shared `forge-m68000` and `forge-z80` crates in
+`emuforge/forge`, where tests run when `$CHIP_TESTS` is set and skip cleanly with a printed note
+when it is absent.
 
 ## The compatibility lab (`ngemu-lab`)
 

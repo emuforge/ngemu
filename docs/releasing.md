@@ -36,7 +36,7 @@ Published files (with `<prefix>` = `ngemu-<commit>` on `main` or `ngemu` on a st
 | `<prefix>-x86_64-windows-libretro.zip` | Windows x86-64 libretro / `forge-c` core (`ngemu_libretro.dll`, `.info`, `install-retroarch.bat`) |
 | `<prefix>-arm64-android.apk` | Signed Android arm64 APK |
 | `<prefix>-arm64-android-libretro.zip` | Android arm64 libretro / `forge-c` core (`ngemu_libretro_android.so` + `.info`) |
-| `<prefix>-wasm32.zip` | Zero-import WebAssembly bundle (`ngemu.wasm`, `ngemu.json`, `emuforge-wasm.mjs`, `emuforge-wasm.d.ts`) |
+| `<prefix>-wasm32.zip` | Zero-import WebAssembly bundle (`ngemu.wasm`, `ngemu.json`, `emuforge-wasm.mjs`, `emuforge-wasm.d.ts`) published to [wasmemu](https://emuforge.org/web/) (`stable` and `nightly` channels at `wasmemu.emuforge.org`) |
 | `SHA256SUMS` | SHA-256 checksums for all artifacts above |
 | `ci-report.json` | CI job outcomes and timings (added after publish, not in `SHA256SUMS`) |
 
@@ -91,5 +91,5 @@ On macOS:
 
 | Workflow | Runs on | Does |
 |---|---|---|
-| `ci.yml` | pull requests, pushes to `main`, version tags (`[0-9].*`, `v[0-9].*`) | Calls `emuforge/forge`'s `emulator.yml` (rustfmt, clippy, workspace tests, `forge-docs check`, `cargo-deny`) and `emulator-release.yml` (Linux x86-64/arm64 glibc + musl, macOS universal, iOS arm64, Windows x86-64, Android arm64, WebAssembly, and GitHub release publishing) |
-| `report.yml` | completion of `ci.yml` | Calls `emuforge/forge`'s `build-report.yml` to attach `ci-report.json`, post a Discord build notification, and trigger an `emuforge.org` refresh |
+| `ci.yml` | pull requests, pushes to `main`, version tags (`[0-9].*`, `v[0-9].*`) | Calls `emuforge/forge`'s `emulator.yml` (rustfmt, clippy, workspace tests, binary smoke checks, `forge-docs check`, `cargo-deny`) and `emulator-release.yml` (Linux x86-64/arm64 glibc + musl, macOS universal, iOS arm64, Windows x86-64, Android arm64, WebAssembly, and GitHub release publishing) |
+| `report.yml` | completion of `ci.yml` | Calls `emuforge/forge`'s `build-report.yml` to attach `ci-report.json`, post a Discord build notification, and trigger refreshes of `hub`, `wasmemu`, and `emuforge.org` |
